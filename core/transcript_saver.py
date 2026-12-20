@@ -59,7 +59,7 @@ def save_transcript(transcript_content: str):
         log_dir = _get_log_dir()
         os.makedirs(log_dir, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:21]  # incl. microseconds: no same-second overwrites
         filename = os.path.join(log_dir, f"transcript_{timestamp}.txt")
 
         with open(filename, 'w', encoding='utf-8') as f:

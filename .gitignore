@@ -135,8 +135,7 @@ models/*.onnx
 .DS_Store
 
 # Build & packaging
-
-*.spec
+# NOTE: VibeType.spec is intentionally tracked (canonical build file).
 
 # IDE configs
 .vscode/
@@ -193,3 +192,13 @@ __pycache__/
 
 # Virtual env
 .venv311/
+.venv_zipvoice/
+
+# Scratch/temp files (never track)
+tmp_*
+temp_recording*.wav
+transcription_output*
+
+# PyInstaller build output
+dist/
+build/

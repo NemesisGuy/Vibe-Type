@@ -25,6 +25,7 @@ To provide a more fluid and responsive experience, VibeType's Text-to-Speech (TT
 *   **Smart Chunking:** For longer passages of text, VibeType will speak the first sentence immediately to give you a fast response, then continue with the rest of the text.
 *   **Interruption:** You can stop speech at any time using the dedicated hotkey, giving you full control over the audio output.
 
+
 ## Pluggable Providers
 
 VibeType's power comes from its flexibility. You can choose which backend services you want to use for both AI processing and voice output. You can configure these in the **Settings** window.
@@ -95,6 +96,7 @@ Choose the voice you want to hear for audio feedback. All local models should be
   *   **Configuration:**
     *   Open the **🧬 ZipVoice TTS** tab in settings, select a bundled prompt sample, or add your own audio/text pair under `zipvoice_tts/samples`.
     *   Pick the backend (`onnx` for ONNX Runtime or `torch` for native PyTorch checkpoints) and model variant (`zipvoice` or `zipvoice_distill`).
+  *   ZipVoice runs inside the dedicated `.venv_zipvoice` environment so its NumPy/PyTorch stack stays isolated from Kokoro and the main app; the core spawns this venv automatically when needed.
     *   Adjust the playback speed slider to fine-tune pacing and use the built-in test button to preview the cloned voice.
 
 *   **Kitten TTS (Coming Soon):**
@@ -138,6 +140,12 @@ When a hotkey is used, the associated prompt is passed to the Ollama LLM, ensuri
 ## Robust Error Handling and Fallback
 
 Kokoro TTS automatically detects available hardware and will use GPU acceleration if possible. If the GPU is unavailable or an error occurs, it will gracefully fall back to CPU execution, ensuring that speech synthesis always works. All errors are logged for debugging, and problematic text chunks are skipped rather than causing a crash.
+
+## Logging & Diagnostics
+
+- Call `core.logging_utils.configure_logging()` during startup to enable structured logging to both the console and a rotating file (`%USERPROFILE%\.VibeType\logs\vibetype.log` by default).
+- The helper creates up to three 5 MB log files automatically, so historical traces remain available without unbounded growth.
+- The function returns the log file path—surface it in toast notifications or diagnostics panels to help users jump straight to the latest logs.
 
 ---
 

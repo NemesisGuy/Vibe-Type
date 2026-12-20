@@ -1,11 +1,12 @@
 # core/tts.py
 
 import threading
+from pathlib import Path
+
 import pythoncom
 import win32com.client
 import simpleaudio as sa
 from openai import OpenAI
-import subprocess
 import pyaudio
 import numpy as np
 import wave
@@ -16,13 +17,10 @@ import json
 import logging
 import re
 import queue
+import unicodedata
 import sounddevice as sd
-from typing import Tuple
-
-from zipvoice_tts import ZipVoiceStreamingSession
 
 from core.zipvoice_manager import (
-    ZipVoicePrompt,
     list_builtin_samples,
     resolve_prompt_from_config,
 )
@@ -31,20 +29,18 @@ from core.config_manager import load_config, save_config
 from core.utils import get_resource_path
 from kokoro_tts.kokoro_tts import KokoroTTS, SAMPLE_RATE as KOKORO_SAMPLE_RATE
 from piper_tts.piper_tts import PiperTTS
+from core.zipvoice_runner import synthesize_with_subprocess
 
 # --- Globals ---
 sapi_initialization_event = threading.Event()
 available_sapi_voices_cache = []
 kokoro_tts_instance = None
 piper_tts_instance = None
-zipvoice_tts_instance = None
-zipvoice_session_lock = threading.Lock()
-zipvoice_last_signature = None
-zipvoice_cached_prompt = None
 logger = logging.getLogger(__name__)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # --- TTS Queue and Interrupt Handling ---
-tts_queue = queue.Queue()
+tts_queue = queue.Queue(maxsize=100)
 tts_interrupt_event = threading.Event()
 current_playback = None
 tts_playback_lock = threading.Lock() # Lock to ensure sequential playback
@@ -130,235 +126,69 @@ def _initialize_piper_tts():
         piper_tts_instance = None
 
 
-def _zipvoice_signature(zipvoice_config: dict) -> tuple:
-    tracked_keys = (
-        'backend',
-        'model_name',
-        'sample_name',
-        'speed',
-        'guidance_scale',
-        'num_step',
-        'target_rms',
-        't_shift',
-        'remove_long_sil',
-        'custom_prompt_wav',
-        'custom_prompt_text_path',
-        'custom_prompt_text',
-        'model_dir',
-        'torch_checkpoint',
-        'torch_device',
-        'vocoder_device',
-        'max_total_seconds',
-        'num_thread',
-        'onnx_int8'
-    )
-    return tuple((key, zipvoice_config.get(key)) for key in tracked_keys)
-
-
-def _resolve_path_candidate(value: str | None) -> str | None:
-    if not value:
-        return None
-    candidate = os.path.expanduser(str(value))
-    if not os.path.isabs(candidate):
-        candidate = get_resource_path(candidate)
-    return candidate
-
-
-def _build_zipvoice_session(zipvoice_config: dict) -> Tuple[ZipVoiceStreamingSession, ZipVoicePrompt]:
-    prompt = resolve_prompt_from_config(zipvoice_config)
-
-    backend = (zipvoice_config.get('backend') or 'onnx').strip().lower()
-    model_name = zipvoice_config.get('model_name', 'zipvoice') or 'zipvoice'
-
-    providers = None
-    if backend == 'onnx':
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
-
-    model_dir = _resolve_path_candidate(zipvoice_config.get('model_dir'))
-    torch_checkpoint = _resolve_path_candidate(zipvoice_config.get('torch_checkpoint'))
-
-    def _clean_float(key: str, default: float | None) -> float | None:
-        value = zipvoice_config.get(key)
-        if value is None:
-            return default
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return default
-        try:
-            return float(value)
-        except (TypeError, ValueError):
-            logger.warning("Invalid ZipVoice setting '%s': %s. Using default %s.", key, value, default)
-            return default
-
-    def _clean_int(key: str, default: int | None) -> int | None:
-        value = zipvoice_config.get(key)
-        if value is None:
-            return default
-        if isinstance(value, str):
-            value = value.strip()
-            if not value:
-                return default
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            logger.warning("Invalid ZipVoice integer setting '%s': %s. Using default %s.", key, value, default)
-            return default
-
-    speed = _clean_float('speed', 1.0) or 1.0
-    target_rms = _clean_float('target_rms', 0.1) or 0.1
-    t_shift = _clean_float('t_shift', 1.0) or 1.0
-    guidance_scale = _clean_float('guidance_scale', None)
-    max_total_seconds = _clean_float('max_total_seconds', 25.0) or 25.0
-    num_step = _clean_int('num_step', None)
-    num_thread = _clean_int('num_thread', 6) or 6
-
-    remove_long_sil = bool(zipvoice_config.get('remove_long_sil', False))
-    onnx_int8 = bool(zipvoice_config.get('onnx_int8', False))
-
-    torch_device = zipvoice_config.get('torch_device') or None
-    if isinstance(torch_device, str):
-        torch_device = torch_device.strip() or None
-
-    vocoder_device = zipvoice_config.get('vocoder_device') or 'cpu'
-    if isinstance(vocoder_device, str):
-        vocoder_device = vocoder_device.strip() or 'cpu'
-
-    session = ZipVoiceStreamingSession(
-        model_name=model_name,
-        backend=backend,
-        providers=providers,
-        onnx_int8=onnx_int8,
-        model_dir=model_dir,
-        torch_checkpoint=torch_checkpoint,
-        torch_device=torch_device,
-        vocoder_device=vocoder_device,
-        speed=speed,
-        guidance_scale=guidance_scale,
-        num_step=num_step,
-        target_rms=target_rms,
-        t_shift=t_shift,
-        remove_long_sil=remove_long_sil,
-        max_total_seconds=max_total_seconds,
-        num_thread=num_thread,
-    )
-
-    session.prepare_prompt(prompt.wav_path, prompt.prompt_text)
-    return session, prompt
-
-
-def _initialize_zipvoice_tts(config: dict, force_rebuild: bool = False):
-    """Initialise (or reuse) the ZipVoice TTS session."""
-
-    global zipvoice_tts_instance, zipvoice_last_signature, zipvoice_cached_prompt
+def _speak_zipvoice(text: str, config: dict, device_index: int = None):
+    """Run ZipVoice synthesis in the dedicated .venv_zipvoice environment."""
 
     zipvoice_config = config.get('tts_providers', {}).get('ZipVoice TTS', {})
     if not zipvoice_config.get('enabled'):
-        return None
-
-    signature = _zipvoice_signature(zipvoice_config)
-
-    with zipvoice_session_lock:
-        if (
-            not force_rebuild
-            and zipvoice_tts_instance is not None
-            and zipvoice_last_signature == signature
-        ):
-            return zipvoice_tts_instance
-
-        if zipvoice_tts_instance is not None:
-            try:
-                zipvoice_tts_instance.close()
-            except Exception:
-                logger.debug("Error closing previous ZipVoice session", exc_info=True)
-            zipvoice_tts_instance = None
-
-        try:
-            session, prompt = _build_zipvoice_session(zipvoice_config)
-        except Exception as exc:
-            message = str(exc)
-            if "Numpy is not available" in message or "NumPy" in message:
-                logger.error(
-                    "FATAL: Could not initialize ZipVoice TTS engine because NumPy/ONNX runtime are incompatible. "
-                    "Install `numpy<2` and reinstall matching torch/torchaudio/onnxruntime wheels, or upgrade those packages to builds compiled for NumPy 2.x."
-                )
-            else:
-                logger.error("FATAL: Could not initialize ZipVoice TTS engine: %s", exc)
-            zipvoice_last_signature = None
-            zipvoice_cached_prompt = None
-            return None
-
-        zipvoice_tts_instance = session
-        zipvoice_last_signature = signature
-        zipvoice_cached_prompt = prompt
-        logger.info(
-            "ZipVoice TTS ready with backend=%s, model=%s, sample=%s",
-            zipvoice_config.get('backend', 'onnx'),
-            zipvoice_config.get('model_name', 'zipvoice'),
-            zipvoice_config.get('sample_name'),
-        )
-        return zipvoice_tts_instance
-
-
-def _speak_zipvoice(text: str, config: dict, device_index: int = None, force_rebuild: bool = False):
-    session = _initialize_zipvoice_tts(config, force_rebuild=force_rebuild)
-    if not session:
-        logger.error("ZipVoice TTS is not initialized. Cannot speak.")
+        logger.error("ZipVoice TTS is disabled in the current configuration.")
         return
 
-    audio_queue: "queue.Queue[np.ndarray | None]" = queue.Queue()
-    audio_chunks: list[np.ndarray] = []
-    playback_error: dict[str, Exception | None] = {"exception": None}
+    try:
+        prompt = resolve_prompt_from_config(zipvoice_config)
+    except Exception as exc:
+        logger.error("Failed to resolve ZipVoice prompt assets: %s", exc)
+        return
 
-    def producer():
-        try:
-            for chunk in session.synthesize_text(text):
+    try:
+        audio, sample_rate = synthesize_with_subprocess(
+            text,
+            zipvoice_config,
+            prompt,
+            project_root=PROJECT_ROOT,
+        )
+    except FileNotFoundError as exc:
+        logger.error("%s", exc)
+        return
+    except RuntimeError as exc:
+        logger.error("ZipVoice subprocess error: %s", exc)
+        return
+    except Exception as exc:  # pragma: no cover - defensive logging
+        logger.error("Unexpected ZipVoice failure: %s", exc, exc_info=True)
+        return
+
+    if audio.size == 0:
+        logger.warning("ZipVoice returned empty audio output.")
+        return
+
+    if tts_interrupt_event.is_set():
+        logger.info("Speech request cancelled before playback.")
+        return
+
+    playback = audio.astype(np.float32)
+    stream_kwargs = {
+        "samplerate": sample_rate,
+        "channels": 1,
+        "dtype": 'float32',
+    }
+    if device_index is not None:
+        stream_kwargs["device"] = device_index
+
+    try:
+        with sd.OutputStream(**stream_kwargs) as stream:
+            chunk_samples = max(sample_rate // 4, 1)
+            cursor = 0
+            while cursor < playback.size:
                 if tts_interrupt_event.is_set():
+                    logger.info("ZipVoice playback interrupted.")
                     break
-                chunk_audio = chunk.audio.cpu().numpy().astype(np.float32)
-                audio_chunks.append(chunk_audio)
-                audio_queue.put(chunk_audio)
-        except Exception as exc:
-            playback_error["exception"] = exc
-            logger.error("ZipVoice synthesis error: %s", exc)
-        finally:
-            audio_queue.put(None)
-
-    def consumer():
-        try:
-            stream_kwargs = {
-                "samplerate": session.sampling_rate,
-                "channels": 1,
-                "dtype": 'float32'
-            }
-            if device_index is not None:
-                stream_kwargs["device"] = device_index
-
-            with sd.OutputStream(**stream_kwargs) as stream:
-                while True:
-                    if tts_interrupt_event.is_set():
-                        break
-                    chunk_audio = audio_queue.get()
-                    if chunk_audio is None:
-                        break
-                    stream.write(chunk_audio)
-        except Exception as exc:
-            playback_error["exception"] = exc
-            logger.error("ZipVoice playback error: %s", exc)
-
-    producer_thread = threading.Thread(target=producer, daemon=True)
-    consumer_thread = threading.Thread(target=consumer, daemon=True)
-    producer_thread.start()
-    consumer_thread.start()
-    producer_thread.join()
-    consumer_thread.join()
-
-    if playback_error["exception"] and audio_chunks and not tts_interrupt_event.is_set():
-        logger.info("Falling back to buffered playback for ZipVoice audio.")
-        combined = np.concatenate(audio_chunks)
-        combined = np.clip(combined, -1.0, 1.0)
-        pcm16 = (combined * np.iinfo(np.int16).max).astype(np.int16)
-        _play_audio(pcm16.tobytes(), session.sampling_rate, 2)
+                end = min(cursor + chunk_samples, playback.size)
+                stream.write(playback[cursor:end])
+                cursor = end
+    except Exception as exc:
+        logger.warning("ZipVoice playback via sounddevice failed: %s. Falling back to buffered audio.", exc)
+        pcm16 = (np.clip(playback, -1.0, 1.0) * np.iinfo(np.int16).max).astype(np.int16)
+        _play_audio(pcm16.tobytes(), sample_rate, 2)
 
 
 def test_zipvoice_voice(text: str, zipvoice_config: dict, device_index: int = None):
@@ -368,7 +198,7 @@ def test_zipvoice_voice(text: str, zipvoice_config: dict, device_index: int = No
         config = load_config()
         config.setdefault('tts_providers', {}).setdefault('ZipVoice TTS', {}).update(zipvoice_config)
         config['tts_providers']['ZipVoice TTS']['enabled'] = True
-        _speak_zipvoice(text, config, device_index=device_index, force_rebuild=True)
+        _speak_zipvoice(text, config, device_index=device_index)
 
     threading.Thread(target=task, daemon=True).start()
 
@@ -446,6 +276,56 @@ def get_output_devices():
     finally:
         pa.terminate()
     return devices
+
+def get_output_device_details():
+    """Returns [{index, name, hostapi}] for every PyAudio output device."""
+    pa = pyaudio.PyAudio()
+    details = []
+    try:
+        for i in range(pa.get_device_count()):
+            dev_info = pa.get_device_info_by_index(i)
+            if dev_info['maxOutputChannels'] > 0:
+                try:
+                    hostapi = pa.get_host_api_info_by_index(dev_info['hostApi'])['name']
+                except Exception:
+                    hostapi = ""
+                details.append({"index": i, "name": dev_info['name'], "hostapi": hostapi})
+    except Exception as e:
+        logger.error(f"Could not query audio output device details: {e}")
+    finally:
+        pa.terminate()
+    return details
+
+def get_default_output_device_index():
+    pa = None
+    try:
+        pa = pyaudio.PyAudio()
+        return pa.get_default_output_device_info()['index']
+    except Exception:
+        return None
+    finally:
+        if pa is not None:
+            pa.terminate()
+
+def resolve_output_device_index(config):
+    """Resolve configured output device by (name, host API) -> name -> raw index."""
+    audio_cfg = config.get('audio', {}) if isinstance(config, dict) else {}
+    saved_name = audio_cfg.get('output_device_name')
+    saved_index = audio_cfg.get('output_device_index')
+    if saved_name:
+        saved_hostapi = audio_cfg.get('output_device_hostapi')
+        try:
+            details = get_output_device_details()
+            for d in details:
+                if d['name'] == saved_name and (not saved_hostapi or d['hostapi'] == saved_hostapi):
+                    return d['index']
+            for d in details:
+                if d['name'] == saved_name:
+                    return d['index']
+            logger.warning(f"Saved output device {saved_name!r} not found; falling back to saved index {saved_index}")
+        except Exception as e:
+            logger.warning(f"Output device resolution by name failed ({e}); falling back to saved index")
+    return saved_index
 
 def play_test_sound(device_index=None):
     speak_text("This is a test of the text to speech system.", override_device_index=device_index)
@@ -552,31 +432,41 @@ def test_sapi_voice(text: str, voice_index: int, rate: int, volume: int):
             pythoncom.CoUninitialize()
     threading.Thread(target=task, daemon=True).start()
 
-def test_openai_voice(text: str, voice: str, api_key: str, speed: float):
+def _play_openai_wav(data_bytes: bytes, device_index: int = None):
+    """Play OpenAI WAV bytes through the selected output device."""
+    import io as _io
+    import wave as _wave
+    with _wave.open(_io.BytesIO(data_bytes), "rb") as wf:
+        sample_rate = wf.getframerate()
+        channels = wf.getnchannels()
+        frames = wf.readframes(wf.getnframes())
+    samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    if tts_interrupt_event.is_set():
+        return
+    sd.play(samples, sample_rate, device=device_index)
+    sd.wait()
+
+
+def test_openai_voice(text: str, voice: str, api_key: str, speed: float, device_index: int = None, model: str = "tts-1"):
     """A dedicated function to test a specific OpenAI voice."""
     def task():
         if not api_key:
             logger.error("OpenAI API key is not set. Cannot test voice.")
             return
-            
+
         logger.info(f"Testing OpenAI voice '{voice}': '{text[:50]}...'")
         try:
-            client = OpenAI(api_key=api_key)
-            
+            client = OpenAI(api_key=api_key, timeout=30.0)
             response = client.audio.speech.create(
-                model="tts-1",
+                model=model or "tts-1",
                 voice=voice,
                 input=text,
-                speed=speed
+                speed=speed,
+                response_format="wav",
             )
-            
-            temp_file = get_resource_path("temp_openai_speech.mp3")
-            response.stream_to_file(temp_file)
-            with open(temp_file, 'rb') as f:
-                audio_data = f.read()
-            os.remove(temp_file)
-            _play_audio(audio_data, 24000, 2)
-
+            _play_openai_wav(response.content, device_index=device_index)
         except Exception as e:
             logger.error(f"An unexpected error occurred during OpenAI voice test: {e}")
     threading.Thread(target=task, daemon=True).start()
@@ -633,7 +523,7 @@ def test_piper_voice(text: str, model_file: str, voice_name: str = None, length_
                 if tts_interrupt_event.is_set():
                     break
                 # Use the temporary instance for streaming
-                piper_instance.stream(sentence, speaker_name=voice_name, length_scale=length_scale)
+                piper_instance.stream(sentence, speaker_name=voice_name, length_scale=length_scale, device_index=device_index)
 
         except Exception as e:
             logger.error(f"An unexpected error occurred during Piper voice test: {e}")
@@ -672,23 +562,18 @@ def _speak_openai(text: str, config: dict, device_index: int = None):
             logger.error("OpenAI API key is not configured.")
             return
 
-        client = OpenAI(api_key=api_key)
+        client = OpenAI(api_key=api_key, timeout=30.0)
         voice = openai_config.get('voice', 'alloy')
         speed = openai_config.get('speed', 1.0)
-        
+
         response = client.audio.speech.create(
-            model="tts-1",
+            model=openai_config.get('model', 'tts-1'),
             voice=voice,
             input=text,
-            speed=speed
+            speed=speed,
+            response_format="wav",
         )
-        
-        temp_file = get_resource_path("temp_openai_speech.mp3")
-        response.stream_to_file(temp_file)
-        with open(temp_file, 'rb') as f:
-            audio_data = f.read()
-        os.remove(temp_file)
-        _play_audio(audio_data, 24000, 2)
+        _play_openai_wav(response.content, device_index=device_index)
 
     except Exception as e:
         logger.error(f"An unexpected error occurred with OpenAI TTS: {e}")
@@ -732,7 +617,7 @@ def _speak_piper(text: str, config: dict, device_index: int = None):
         for sentence in sentences:
             if tts_interrupt_event.is_set():
                 break
-            piper_tts_instance.stream(sentence, speaker_name=speaker_name, length_scale=length_scale)
+            piper_tts_instance.stream(sentence, speaker_name=speaker_name, length_scale=length_scale, device_index=device_index)
 
     except Exception as e:
         logger.error(f"An unexpected error occurred with Piper TTS: {e}")
@@ -743,12 +628,95 @@ def extract_quoted_text(text: str) -> str:
         return match.group(1) or match.group(2)
     return text
 
+# Symbols/digraphs mapped to spoken words before TTS. TTS engines tend to
+# skip or garble these (and some used to crash cp1252 console logging).
+_DIGRAPH_WORDS = [
+    ("->", " to "), ("=>", " implies "), (">=", " greater than or equal to "),
+    ("<=", " less than or equal to "), ("!=", " not equal to "), ("==", " equals "),
+    ("&&", " and "), ("||", " or "),
+]
+_SYMBOL_WORDS = {
+    # Arrows
+    "\u2192": " to ", "\u27f6": " to ", "\u21d2": " implies ",
+    "\u2190": " left arrow ", "\u2191": " up arrow ", "\u2193": " down arrow ",
+    "\u2194": " left-right arrow ", "\u21d0": " left arrow ", "\u21d1": " up arrow ",
+    "\u21d3": " down arrow ", "\u2197": " up-right arrow ", "\u2198": " down-right arrow ",
+    "\u2199": " down-left arrow ", "\u2196": " up-left arrow ",
+    # Math / logic
+    "\u00d7": " times ", "\u00f7": " divided by ", "\u2264": " less than or equal to ",
+    "\u2265": " greater than or equal to ", "\u2260": " not equal to ",
+    "\u2248": " approximately ", "\u00b1": " plus or minus ", "\u221e": " infinity ",
+    "\u221a": " square root of ", "\u03c0": " pi ", "\u00b0": " degrees ",
+    "\u2211": " sum ", "\u220f": " product ", "\u222b": " integral ",
+    "\u2208": " in ", "\u2209": " not in ", "\u2282": " subset of ", "\u2283": " superset of ",
+    "\u2227": " and ", "\u2228": " or ", "\u00ac": " not ",
+    # Currency / legal / misc symbols
+    "\u20ac": " euro ", "\u00a3": " pound ", "\u00a5": " yen ", "\u00a2": " cent ",
+    "\u00a9": " copyright ", "\u00ae": " registered ", "\u2122": " trademark ",
+    "\u00a7": " section ", "\u00b6": " paragraph ",
+    # Bullets, stars, checks, shapes
+    "\u2022": " bullet ", "\u25aa": " bullet ", "\u25ab": " bullet ", "\u25e6": " bullet ",
+    "\u2605": " star ", "\u2606": " star ", "\u2713": " checkmark ", "\u2714": " checkmark ",
+    "\u2717": " cross ", "\u2718": " cross ", "\u2715": " times ",
+    "\u25b6": " play ", "\u25c0": " back ", "\u25a0": " square ", "\u25a1": " square ",
+    "\u25cf": " circle ", "\u25cb": " circle ", "\u25b2": " triangle ", "\u25bc": " triangle ",
+    "\u25c6": " diamond ",
+    # Punctuation normalization (to ASCII equivalents engines handle well)
+    "\u2014": ", ", "\u2013": " - ", "\u2010": "-", "\u2011": "-",
+    "\u2026": "...", "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+    "\u00ab": '"', "\u00bb": '"', "\u2039": "'", "\u203a": "'",
+    "\u00a0": " ", "\u2007": " ", "\u202f": " ",
+    # ASCII symbols engines usually skip/garble when reading code or paths
+    "\\": " backslash ", "_": " underscore ", "|": " pipe ", "~": " approximately ",
+    "^": " to the power of ", "#": " hash ", "@": " at ", "`": " ",
+    "\u200b": "", "\u200c": "", "\u200d": "", "\ufe0e": "", "\ufe0f": "",
+}
+
+def map_symbols_for_speech(text: str) -> str:
+    """Map symbols/digraphs to spoken words; keep letters in any script.
+
+    Non-ASCII letters (accented Latin, Japanese, Chinese, ...) are preserved
+    for the multilingual engines; remaining symbols/emoji are dropped.
+    Idempotent: the output is plain words/punctuation, safe to re-map.
+    """
+    if not text:
+        return text
+    for src, dst in _DIGRAPH_WORDS:
+        text = text.replace(src, dst)
+    out = []
+    for ch in text:
+        word = _SYMBOL_WORDS.get(ch)
+        if word is not None:
+            out.append(word)
+        elif ord(ch) < 128:
+            out.append(ch)
+        elif unicodedata.category(ch)[0] in ("L", "M", "N", "P"):
+            out.append(ch)
+        else:
+            out.append(" ")
+    return re.sub(r"[ \t]{2,}", " ", "".join(out))
+
 def speak_text(text: str, override_device_index: int = None):
     """Adds text to the TTS queue to be spoken."""
     if not text:
         return
-    # Pass the full selection to TTS (no quoted text extraction)
-    tts_queue.put((text, override_device_index))
+    text = map_symbols_for_speech(text)
+    if not text.strip():
+        return
+    # Pass the full selection to TTS (no quoted text extraction).
+    # Bounded queue: if speech backs up, drop the oldest pending item
+    # rather than blocking the caller (dictation thread) indefinitely.
+    try:
+        tts_queue.put_nowait((text, override_device_index))
+    except queue.Full:
+        try:
+            tts_queue.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            tts_queue.put_nowait((text, override_device_index))
+        except queue.Full:
+            logger.warning("TTS queue full; dropping utterance.")
 
 def _tts_worker():
     """The worker thread that processes the TTS queue."""
@@ -771,7 +739,7 @@ def _tts_worker():
 
                 device_index = override_device_index
                 if device_index is None:
-                    device_index = config.get('audio', {}).get('output_device_index')
+                    device_index = resolve_output_device_index(config)
 
                 logger.info(f"Speaking via {provider} on device {device_index}: '{text[:50]}...'")
 

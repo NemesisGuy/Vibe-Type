@@ -37,12 +37,29 @@ A lightweight local MCP server provides simple HTTP endpoints to enqueue speech 
   - One-click Test Speak (queues a short hello)
   - Auto-start MCP on launch
 
+
 ## Getting Started
 
 1.  Ensure you have a local [Ollama](https://ollama.com/) server running if you wish to use it.
 2.  Install the required Python dependencies from `requirements.txt`.
 3.  Run `python VibeType.py`.
 4.  Configure your hotkeys, AI provider, and TTS provider from the Settings window.
+
+### Enabling Logging
+
+VibeType includes an optional logging helper that streams messages to the console and to a rotating log file. To enable it, import and call `configure_logging()` near the top of your entry point (for example, in `VibeType.main()`):
+
+```python
+from core.logging_utils import configure_logging
+
+log_file = configure_logging()
+if log_file:
+    print(f"Writing logs to {log_file}")
+```
+
+By default, logs are written to `%USERPROFILE%\.VibeType\logs\vibetype.log` on Windows (or the equivalent `~/.VibeType/logs/vibetype.log` on macOS/Linux). The helper automatically keeps up to three 5 MB log files, so older logs remain available while preventing unbounded growth.
+
+Tip: the helper returns the log file path so you can surface it in debug UIs or toast notifications.
 
 ## Troubleshooting
 
@@ -67,3 +84,12 @@ Kokoro TTS relies on a few external dependencies for its powerful multi-language
 - If the MCP or TTS is unavailable, log the failure and continue, but always attempt to speak first.
 
 ---
+
+
+## Startup
+
+.\.venv\Scripts\Activate.ps1
+
+
+
+python VibeType.py   

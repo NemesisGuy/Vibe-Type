@@ -8,11 +8,15 @@
 
 This document provides details on the VibeType web API, which allows for programmatic interaction with the system's core functionalities.
 
+> **Compatibility note:** The VibeType API exposes custom JSON endpoints under `/api/v1` and is **not** wire-compatible with the OpenAI REST API. Integrations should target the endpoints in this document.
+
 ## Base Path
 
 All endpoints below are served under the versioned base path:
 
 - Base: `/api/v1`
+- Default listen: `http://127.0.0.1:9031` (Settings → API tab; host/port are configurable. Loopback-only by default since 2026-12-20 — binding `0.0.0.0` exposes an unauthenticated speech API to your LAN.)
+- Optional auth: set `api.token` in Settings → API tab; send it as the `X-API-Key` header (required on all routes except `GET /api/v1/status` when a token is set).
 
 ## Kokoro TTS API
 
@@ -133,6 +137,11 @@ These endpoints provide access to the powerful, local Kokoro TTS engine.
 - The MCP speak tool treats slow HTTP responses as accepted, to avoid client-side timeouts.
 - To reduce permission prompts, use the `speak_batch` MCP tool to send multiple short lines in one request.
 - Recommended voices for reliability: `am_adam`, `am_eric`.
+
+
+## Removed Realtime Voice Chat
+
+Earlier versions exposed an experimental `realtime_chat` loop that streamed speech-to-text, LLM responses, and TTS playback. This feature has been removed to focus on the core dictation and TTS flows. Any existing `realtime_chat` keys in legacy `config.json` files are now ignored.
 
 ## Debugging and Logging
 

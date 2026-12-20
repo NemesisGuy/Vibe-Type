@@ -31,8 +31,9 @@ It provides hotkey-based, hands-free interaction with transcription (Whisper), A
 
 ### Speaking Guidelines
 - **Speak at the beginning** of your work session to introduce yourself
-- **Speak after completing tasks** to report results
+- **Speak often**—check in after each meaningful step or decision so the user stays informed
 - **Speak during long operations** to keep the user informed
+- **Speak after completing tasks** to report results
 - Use natural, conversational language
 - Keep individual speech segments to reasonable lengths (under 200 words)
 
@@ -70,7 +71,7 @@ It provides hotkey-based, hands-free interaction with transcription (Whisper), A
 
 ## 🤖 Agent Behavior Rules
 
-- Always **propose a plan** before making code changes.
+- Share your approach when it adds value, but don't block on explicit plan confirmations.
 - Use **small, incremental commits** with clear messages:
     - `feat: add Piper multi-voice support`
     - `fix: correct clipboard privacy toggle`
@@ -143,12 +144,13 @@ Core Features:
 - Always keep a log of attempted fixes and know bugs and solutions.
 - Maintain readme.md and other documentation files in the project.
 - ALWAYS use the speak function from the MCP service in each response. Every time you respond, use it to say anything you like, even if just a greeting or status update. This ensures all agent interactions are accessible via voice.
+- The VibeType HTTP API is **not** a drop-in replacement for the OpenAI API; use the native `/api/v1` endpoints documented in `docs/API.md`.
 
 ---
 
 ## Agent Speech Instructions
 
-- Agents should use the speak tool at the beginning and end of their work, and may speak more if desired.
+- Agents should use the speak tool at the beginning and end of their work, and continue to check in frequently throughout the task.
 - Agents must use a valid voice. To get available voices, call the list_voices tool before speaking.
 - If a voice is not specified, agents should select a default or prompt the user.
 - This ensures all agent output can be heard via TTS.
@@ -171,3 +173,11 @@ Core Features:
 ### Readiness & Health
 - Agents may probe readiness via `GET /api/v1/tts/kokoro/languages` (200 = ready).
 - Health endpoint: `GET /status` returns queue length and worker settings.
+
+
+## Environment
+Use the correct virtual environment:
+```
+PS C:\Users\Reign\Documents\Python Projects\VibeType> .\.venv\Scripts\Activate.ps1
+(.venv) PS C:\Users\Reign\Documents\Python Projects\VibeType>
+```

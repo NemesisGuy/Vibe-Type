@@ -6,6 +6,9 @@ Endpoints
 - GET /health
   - Returns: ok
   - Use to check readiness.
+- GET /metadata
+  - Returns JSON describing the health/test endpoints plus the JSON-RPC root.
+  - Handy for quick sanity checks or integrating simple status panels.
 - POST /speak
   - Body: { "text": "Hello world" }
   - Queues a single utterance for sequential playback (no overlap).
@@ -64,3 +67,4 @@ Notes
 - The MCP server uses the current TTS provider and output device you’ve configured in the app.
 - If you hear overlapping audio from other sources, MCP enqueued items will still play sequentially on the app’s main TTS path.
 - Logs stream line-by-line to the MCP tab; if you don’t see updates, click Restart MCP.
+- JSON-RPC / MCP agents should now POST directly to `/` (root). We removed the old 307 redirect from `/` → `/mcp` to avoid clients that don’t follow redirects getting stuck.

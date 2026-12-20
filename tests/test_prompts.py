@@ -63,7 +63,8 @@ class TestPromptSettings(unittest.TestCase):
     @patch('gui.settings_window.load_config')
     @patch('gui.settings_window.save_config')
     @patch('gui.settings_window.messagebox')
-    def test_save_prompts(self, mock_messagebox, mock_save_config, mock_load_config):
+    @patch('gui.settings_window.set_mcp_auto_start')
+    def test_save_prompts(self, mock_set_mcp_auto_start, mock_messagebox, mock_save_config, mock_load_config):
         # Arrange
         # Mock the loaded configuration
         initial_config = {
@@ -106,7 +107,7 @@ class TestPromptSettings(unittest.TestCase):
         def find_widgets(widget):
             nonlocal save_button
             widget_class = widget.winfo_class()
-            if widget_class in {"TButton", "Button"} and widget.cget('text') == '✔️ Save':
+            if widget_class in {"TButton", "Button"} and widget.cget('text') == 'Save':
                 save_button = widget
             if isinstance(widget, tk.Text):
                 parent_tab_text = None

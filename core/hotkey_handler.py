@@ -2,17 +2,22 @@
 
 from pynput import keyboard
 import threading
-import traceback
+import logging
+
+logger = logging.getLogger(__name__)
 
 # Import from core
 from core.config_manager import load_config
 from core.app_state import (
-    toggle_dictation, 
-    speak_from_clipboard, 
+    toggle_dictation,
+    speak_from_clipboard,
     process_clipboard_with_ai,
     explain_selected_text,
+    summarize_text,
+    correct_text,
     read_selected_text,
-    start_voice_conversation
+    start_voice_conversation,
+    interrupt_speech
 )
 
 listener_thread = None
@@ -44,15 +49,24 @@ def _start_listener():
     """Initializes the pynput listener with all configured hotkeys from the config file."""
     try:
         config = load_config()
-        
+
+        if not config.get('privacy', {}).get('enable_hotkeys', True):
+            logger.info("Hotkey listener not started: Enable Global Hotkeys is off in Privacy settings.")
+            return
+
         action_map = {
             "toggle_dictation": lambda: toggle_dictation(is_ai_dictation=False),
             "ai_dictation": lambda: toggle_dictation(is_ai_dictation=True),
+            "speak_from_clipboard": speak_from_clipboard,
+            # Back-compat alias: older configs used this key name.
             "speak_clipboard": speak_from_clipboard,
             "process_clipboard": process_clipboard_with_ai,
             "explain_text": explain_selected_text,
+            "summarize_text": summarize_text,
+            "correct_text": correct_text,
             "read_text": read_selected_text,
             "voice_conversation": start_voice_conversation,
+            "interrupt_speech": interrupt_speech,
         }
 
         hotkeys_to_listen = {}
@@ -64,29 +78,28 @@ def _start_listener():
                 sanitized_hotkey = _sanitize_hotkey_string(hotkey_string)
                 if sanitized_hotkey:
                     if sanitized_hotkey in hotkeys_to_listen:
-                        print(f"Warning: Duplicate hotkey '{sanitized_hotkey}' detected. It will only be mapped to the first action found.")
+                        logger.warning(f"Duplicate hotkey '{sanitized_hotkey}' detected. It will only be mapped to the first action found.")
                     else:
                         hotkeys_to_listen[sanitized_hotkey] = action_func
 
         if not hotkeys_to_listen:
-            print("No hotkeys configured. Listener will not start.")
+            logger.warning("No hotkeys configured. Listener will not start.")
             return
 
-        print(f"Attempting to start GlobalHotKeys listener for: {list(hotkeys_to_listen.keys())}")
+        logger.info(f"Attempting to start GlobalHotKeys listener for: {list(hotkeys_to_listen.keys())}")
         
         with keyboard.GlobalHotKeys(hotkeys_to_listen) as h:
             h.join()
             
-    except Exception as e:
-        print(f"FATAL ERROR in hotkey listener thread: {e}")
-        traceback.print_exc()
+    except Exception:
+        logger.exception("FATAL ERROR in hotkey listener thread")
 
 def start_hotkey_listener():
     """Starts the global hotkey listener in a separate daemon thread."""
     global listener_thread
     if listener_thread is None or not listener_thread.is_alive():
-        print("Starting hotkey listener thread...")
+        logger.info("Starting hotkey listener thread...")
         listener_thread = threading.Thread(target=_start_listener, daemon=True)
         listener_thread.start()
     else:
-        print("Hotkey listener already running.")
+        logger.info("Hotkey listener already running.")

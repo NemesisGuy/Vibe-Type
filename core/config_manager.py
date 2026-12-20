@@ -1,4 +1,5 @@
 import json
+import os
 import pyaudio
 from core.utils import get_config_path
 import collections.abc
@@ -13,6 +14,7 @@ SENSITIVE_FIELDS = {
     ('ai_providers', 'Ollama', 'webhook_url'),
     ('tts_providers', 'OpenAI', 'api_key'),
     ('ai_providers', 'Cohere', 'api_key'),
+    ('api', 'token'),
 }
 
 def _traverse_and_apply(config, func):
@@ -30,23 +32,47 @@ def _traverse_and_apply(config, func):
             # Path doesn't exist in this config, skip.
             continue
 
+_default_input_device_cache = None
+
 def get_default_input_device_index():
-    """Gets the index of the default input device using PyAudio."""
-    pa = pyaudio.PyAudio()
+    """Gets the index of the default input device using PyAudio (cached).
+
+    Cached because load_config() used to run this probe — constructing and
+    terminating a PyAudio instance — on every single call.
+    """
+    global _default_input_device_cache
+    if _default_input_device_cache is not None:
+        return _default_input_device_cache
+    pa = None
     try:
-        return pa.get_default_input_device_info()['index']
-    except (IOError, KeyError):
+        pa = pyaudio.PyAudio()
+        _default_input_device_cache = pa.get_default_input_device_info()['index']
+    except Exception:
         print("Could not determine default input device.")
-        return 0 # Fallback if no default device is found
+        _default_input_device_cache = 0 # Fallback if no default device is found
     finally:
-        pa.terminate()
+        if pa is not None:
+            pa.terminate()
+    return _default_input_device_cache
 
 def deep_update(d, u):
-    """Recursively update a dictionary with values from another, creating keys if they don't exist."""
+    """Recursively update a dictionary with values from another, creating keys if they don't exist.
+
+    Type mismatches between user config and defaults (e.g. a dict where a
+    scalar belongs) are skipped with a warning instead of crashing the load.
+    """
     for k, v in u.items():
         if isinstance(v, collections.abc.Mapping):
-            d[k] = deep_update(d.get(k, {}), v)
+            existing = d.get(k)
+            if existing is not None and not isinstance(existing, collections.abc.Mapping):
+                print(f"Warning: config key '{k}' has wrong type (expected scalar, got object); keeping default.")
+                continue
+            d[k] = deep_update(existing if isinstance(existing, dict) else {}, v)
         else:
+            existing = d.get(k)
+            if isinstance(existing, collections.abc.Mapping) and not isinstance(v, collections.abc.Mapping):
+                print(f"Warning: config key '{k}' has wrong type (expected object, got scalar); keeping default.")
+                continue
             d[k] = v
     return d
 
@@ -103,13 +129,9 @@ def load_config():
             }
         },
 
-        "active_prompt": "Assistant",
-        "prompt_templates": [
-            {"name": "Assistant", "prompt": "You are a helpful assistant. Please be concise."},
-            {"name": "Corrector", "prompt": "Correct the grammar and spelling of the following text, maintaining the original meaning and tone. Only output the corrected text."},
-            {"name": "Summarizer", "prompt": "Summarize the following text into a few key points."},
-            {"name": "Chat", "prompt": "You are a conversational AI. Respond to the following as if in a natural, free-flowing conversation."}
-        ],
+        # Prompt texts live under ai_providers.Ollama.prompts (edited in
+        # Settings); mode names must match core.ai's Chat/Explain/Summarize/Correct.
+        "active_prompt": "Chat",
         
         "hardware": {
             "kokoro_execution_provider": "CPU",
@@ -128,15 +150,30 @@ def load_config():
         },
 
         "enable_text_injection": True,
-        "language": "en", 
-        "input_device_index": get_default_input_device_index(),
+        "language": "en",
+        "audio": {
+            "enhance_enabled": False,
+            "whisper_vad": False,
+            "whisper_vad_threshold": 0.5,
+            "stt_engine": "whisper",
+        },
+        # Resolved lazily after merging (see below) so load_config() does not
+        # spin up PyAudio when the user config already specifies a device.
+        "input_device_index": None,
         "theme": "System",
         "whisper_model": "base",
         # New default API section so auto-start has predictable settings
         "api": {
+            "enabled": True,
             "auto_start": False,
             "port": 9031,
-            "host": "0.0.0.0"
+            "host": "127.0.0.1",
+            "token": ""
+        },
+        "mcp": {
+            "auto_start": False,
+            "port": 9032,
+            "host": "127.0.0.1"
         }
     }
     
@@ -155,21 +192,38 @@ def load_config():
     for action, hotkey in config.get("hotkeys", {}).items():
         if isinstance(hotkey, str):
             config["hotkeys"][action] = [hotkey]
-            
+
+    # Resolve the default input device only when the user config didn't specify one
+    if config.get('input_device_index') is None and not config.get('input_device_name'):
+        config['input_device_index'] = get_default_input_device_index()
+
+    # Migrate legacy tray AI-mode names to the real prompt keys core reads.
+    _legacy_modes = {"Assistant": "Chat", "Corrector": "Correct", "Summarizer": "Summarize"}
+    if config.get('active_prompt') in _legacy_modes:
+        config['active_prompt'] = _legacy_modes[config['active_prompt']]
+
     return config
 
 def save_config(config):
-    """Saves the configuration, encrypting sensitive fields before writing."""
+    """Saves the configuration, encrypting sensitive fields before writing.
+
+    Writes to a temp file in the same directory and atomically replaces the
+    target, so a crash mid-save can never truncate the user's config.
+    """
     config_path = get_config_path()
-    
+
     # Create a deep copy to avoid encrypting the live config object
     config_to_save = copy.deepcopy(config)
-    
+
     # Encrypt sensitive fields before saving
     _traverse_and_apply(config_to_save, encrypt)
-    
-    with open(config_path, 'w') as f:
+
+    tmp_path = config_path + ".tmp"
+    with open(tmp_path, 'w', encoding='utf-8') as f:
         json.dump(config_to_save, f, indent=4)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, config_path)
 
 def get_mcp_auto_start(config):
     return config.get('mcp', {}).get('auto_start', False)

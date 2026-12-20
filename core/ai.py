@@ -7,10 +7,15 @@ import re # Import the regular expression module
 from core.config_manager import load_config
 from core.thinking_fillers import thinking_fillers
 
-def get_ollama_models(api_url: str) -> list:
-    """Fetches the list of available models from the Ollama API."""
+def get_ollama_models(api_url: str, quiet: bool = False) -> list:
+    """Fetches the list of available models from the Ollama API.
+
+    quiet=True suppresses modal error dialogs (used during Settings
+    construction, where a popup before the window is usable is hostile).
+    """
     if not api_url:
-        messagebox.showerror("Error", "Ollama API URL is not set.")
+        if not quiet:
+            messagebox.showerror("Error", "Ollama API URL is not set.")
         return []
     try:
         response = requests.get(f"{api_url}/api/tags", timeout=5)
@@ -18,10 +23,12 @@ def get_ollama_models(api_url: str) -> list:
         models = response.json().get("models", [])
         return [model["name"] for model in models]
     except requests.exceptions.RequestException as e:
-        messagebox.showerror("Connection Error", f"Could not fetch models from Ollama: {e}")
+        if not quiet:
+            messagebox.showerror("Connection Error", f"Could not fetch models from Ollama: {e}")
         return []
     except json.JSONDecodeError:
-        messagebox.showerror("API Error", "Received an invalid response from the Ollama API.")
+        if not quiet:
+            messagebox.showerror("API Error", "Received an invalid response from the Ollama API.")
         return []
 
 def get_ai_response(prompt: str, mode: str, use_fillers: bool = True, tts_callback=None) -> str:
@@ -36,6 +43,13 @@ def get_ai_response(prompt: str, mode: str, use_fillers: bool = True, tts_callba
     """
     config = load_config()
     ollama_config = config.get('ai_providers', {}).get('Ollama', {})
+
+    # Local-only mode: the configured Ollama endpoint may be remote; refuse
+    # to send user text anywhere when the user turned this on.
+    if config.get('privacy', {}).get('local_only_mode', False):
+        api_url_check = ollama_config.get('api_url', '')
+        if not any(host in api_url_check for host in ('localhost', '127.0.0.1', '0.0.0.0')):
+            return "Local-only mode is enabled and the Ollama endpoint is not local; request blocked."
 
     if not ollama_config.get('enabled'):
         return "Ollama is not enabled in the settings."

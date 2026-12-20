@@ -40,6 +40,55 @@ def api_error(message, code=500, details=None):
     resp.headers['Connection'] = 'close'
     return resp
 
+# --- Optional token auth + input validation ---
+# Token comes from VIBETYPE_API_TOKEN env (set by the starter from config
+# api.token). Empty = no auth (safe-ish only because the default bind is
+# loopback). Set a token before ever binding beyond localhost.
+_API_TOKEN = os.environ.get('VIBETYPE_API_TOKEN', '')
+_MAX_TEXT_CHARS = 2000
+
+@api_v1.before_request
+def _require_token():
+    if not _API_TOKEN:
+        return None
+    if request.method == 'GET' and request.path.endswith('/status'):
+        return None
+    if request.headers.get('X-API-Key') != _API_TOKEN:
+        return api_error("Unauthorized", 401)
+    return None
+
+# --- Per-IP rate limit (60 req/10s sliding window; loopback tool, abuse brake) ---
+_rate_hits = {}
+_RATE_LIMIT = 60
+_RATE_WINDOW = 10.0
+
+@api_v1.before_request
+def _rate_limit():
+    now = time.time()
+    ip = request.remote_addr or "unknown"
+    hits = [t for t in _rate_hits.get(ip, []) if now - t < _RATE_WINDOW]
+    if len(hits) >= _RATE_LIMIT:
+        _rate_hits[ip] = hits
+        return api_error("Too many requests", 429)
+    hits.append(now)
+    _rate_hits[ip] = hits
+    return None
+
+def _parse_text_speed(data):
+    """Validate text/speed from a JSON body. Raises ValueError with a client message."""
+    text = data.get('text')
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Missing required parameter: text")
+    if len(text) > _MAX_TEXT_CHARS:
+        raise ValueError(f"Text too long (max {_MAX_TEXT_CHARS} characters)")
+    try:
+        speed = float(data.get('speed', 1.0))
+    except (TypeError, ValueError):
+        raise ValueError("speed must be a number")
+    if not (0.5 <= speed <= 2.0):
+        raise ValueError("speed must be between 0.5 and 2.0")
+    return text, speed
+
 # --- Initialize KokoroTTS ---
 try:
     kokoro_tts = KokoroTTS()
@@ -140,13 +189,15 @@ def synthesize_kokoro_speech():
     data = request.get_json()
     if not data:
         return api_error("Invalid JSON body", 400)
-    text = data.get('text')
+    try:
+        text, speed = _parse_text_speed(data)
+    except ValueError as e:
+        return api_error(str(e), 400)
     # Normalize potentially problematic punctuation/encoding before G2P
     text = normalize_text(text)
     language = data.get('language', 'Auto-Detect')
     voice = data.get('voice')
-    speed = float(data.get('speed', 1.0))
-    if not all([text, voice]):
+    if not voice:
         return api_error("Missing required parameters: text, voice", 400)
     try:
         audio_samples = kokoro_tts.synthesize_to_memory(
@@ -175,12 +226,14 @@ def get_kokoro_phonemes():
     if not data:
         return api_error("Invalid JSON body", 400)
     text = data.get('text')
+    if not isinstance(text, str) or not text.strip():
+        return api_error("Missing required parameter: text", 400)
+    if len(text) > _MAX_TEXT_CHARS:
+        return api_error(f"Text too long (max {_MAX_TEXT_CHARS} characters)", 413)
     # Normalize for G2P stability
     text = normalize_text(text)
     language = data.get('language', 'Auto-Detect')
     voice = data.get('voice')
-    if not text:
-        return api_error("Missing required parameter: text", 400)
     try:
         # Use the same segmentation as synthesis
         segments = kokoro_tts._segment_by_language(text) if language == 'Auto-Detect' else [(language, text)]
@@ -219,13 +272,15 @@ def speak_kokoro_speech():
     data = request.get_json()
     if not data:
         return api_error("Invalid JSON body", 400)
-    text = data.get('text')
+    try:
+        text, speed = _parse_text_speed(data)
+    except ValueError as e:
+        return api_error(str(e), 400)
     # Normalize for G2P stability
     text = normalize_text(text)
     language = data.get('language', 'Auto-Detect')
     voice = data.get('voice')
-    speed = float(data.get('speed', 1.0))
-    if not all([text, voice]):
+    if not voice:
         return api_error("Missing required parameters: text, voice", 400)
 
     def background_tts():
@@ -290,7 +345,7 @@ app.register_blueprint(api_v1)
 if __name__ == '__main__':
     import socket
     # Read overrides from environment
-    host = os.environ.get('VIBETYPE_API_HOST', '0.0.0.0')
+    host = os.environ.get('VIBETYPE_API_HOST', '127.0.0.1')
     try:
         port = int(os.environ.get('VIBETYPE_API_PORT', '9031'))
     except Exception:

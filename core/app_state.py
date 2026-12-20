@@ -1,13 +1,19 @@
 # core/app_state.py
 
+import os
+import time
 import threading
 import re
-import pyautogui
-import time
+import logging
 from collections import deque
+
+logger = logging.getLogger(__name__)
+
+import pyautogui
 
 # Import from core
 import core.audio_capture
+import core.audio_enhance
 import core.transcription
 import core.text_injection
 import core.clipboard_manager
@@ -79,14 +85,14 @@ def set_mcp_auto_start(value: bool):
 def maybe_auto_start_mcp():
     """Auto-start MCP on app launch if enabled in config."""
     if _mcp_auto_start and not is_mcp_running():
-        print("Auto-starting MCP server...")
+        logger.info("Auto-starting MCP server...")
         start_mcp()
 
 # Attempt auto-start on module import
 try:
     maybe_auto_start_mcp()
 except Exception as _e:
-    print(f"Failed to auto-start MCP server: {_e}")
+    logger.error(f"Failed to auto-start MCP server: {_e}")
 
 # --- State & Command Queue ---
 is_recording = False
@@ -128,7 +134,7 @@ def _strip_logs_for_speech(text: str) -> str:
     return cleaned.strip()
 
 def _update_status(status: str):
-    print(f"Status update: {status}")
+    logger.info(f"Status update: {status}")
     if status_callback:
         status_callback(f"VibeType - {status}")
 
@@ -159,7 +165,7 @@ def _submit_to_ai(text: str, mode: str):
                 if len(clean_text) < 100:
                     core.tts.speak_text(clean_text)
             except Exception as e:
-                print(f"Error speaking filler phrase: {e}")
+                logger.error(f"Error speaking filler phrase: {e}")
 
         tts_callback = tts_callback_func
 
@@ -176,7 +182,7 @@ def _submit_to_ai(text: str, mode: str):
                 pass
         raise e
 
-    print(f"Final text after AI processing: {final_text}")
+    logger.info(f"Final text after AI processing: {final_text}")
 
     if config.get('enable_text_injection', True):
         core.text_injection.inject_text(final_text)
@@ -191,12 +197,48 @@ def _submit_to_ai(text: str, mode: str):
         text_for_speech = _strip_markdown_for_speech(final_text)
         core.tts.speak_text(text_for_speech)
 
-def _processing_task(is_ai_task: bool, mode_override: str = None):
-    _update_status("Transcribing")
-    transcribed_text = core.transcription.transcribe_audio("temp_recording.wav")
-    print(f"Transcription result: {transcribed_text}")
+_processing_lock = threading.Lock()
 
-    if transcribed_text and "error" not in transcribed_text.lower():
+def _processing_task(is_ai_task: bool, mode_override: str = None, audio_path: str = "temp_recording.wav"):
+    # Serialize sessions: enhance/transcribe/inject of one dictation must
+    # never interleave with the next, even though recordings are now
+    # per-session files.
+    with _processing_lock:
+        _processing_task_locked(is_ai_task, mode_override, audio_path)
+
+def _cleanup_session_audio(audio_path):
+    """Remove a session's recording (and its enhanced sibling) after use."""
+    candidates = {audio_path}
+    if audio_path:
+        base, _ext = os.path.splitext(audio_path)
+        candidates.add(base + "_enhanced.wav")
+    for path in candidates:
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+def _processing_task_locked(is_ai_task: bool, mode_override: str = None, audio_path: str = "temp_recording.wav"):
+    original_audio_path = audio_path
+    try:
+        _update_status("Transcribing")
+        original_audio_path = audio_path
+        if load_config().get('audio', {}).get('enhance_enabled'):
+            enhanced_path = core.audio_enhance.enhance_audio_file(audio_path)
+            if enhanced_path:
+                audio_path = enhanced_path
+        try:
+            transcribed_text = core.transcription.transcribe_audio(audio_path)
+        except core.transcription.TranscriptionError as e:
+            logger.error(f"Transcription failed: {e}")
+            return
+        logger.info(f"Transcription result: {transcribed_text}")
+
+        if not transcribed_text:
+            logger.info("Transcription produced no speech (empty result).")
+            return
+
         config = load_config()
         final_text = transcribed_text
 
@@ -218,9 +260,10 @@ def _processing_task(is_ai_task: bool, mode_override: str = None):
                     increment_usage("tts_engine_usage", active_tts_provider)
                     text_for_speech = _strip_markdown_for_speech(final_text)
                     core.tts.speak_text(text_for_speech)
-    
-    _update_status("Idle")
-    print("Processing thread finished.")
+    finally:
+        _cleanup_session_audio(original_audio_path)
+        _update_status("Idle")
+        logger.info("Processing thread finished.")
 
 def _read_smart_task():
     """Saves clipboard, copies selected text, speaks it. If no text is selected, it speaks the original clipboard content."""
@@ -237,7 +280,7 @@ def _read_smart_task():
             if selected_text and selected_text != original_clipboard:
                 break
         # Log raw clipboard content
-        print(f"[TTS] Raw selected_text: '{selected_text[:100] if selected_text else 'None'}{'...' if selected_text and len(selected_text) > 100 else ''}'")
+        logger.info(f"[TTS] Raw selected_text: '{selected_text[:100] if selected_text else 'None'}{'...' if selected_text and len(selected_text) > 100 else ''}'")
         text_to_speak = None
         source = ""
         if selected_text and selected_text.strip():
@@ -253,32 +296,32 @@ def _read_smart_task():
             increment_usage("tts_engine_usage", active_tts_provider)
             sanitized = _strip_logs_for_speech(text_to_speak)
             sanitized = _strip_markdown_for_speech(sanitized)
-            print(f"[TTS] Sanitized text: '{sanitized[:100] if sanitized else 'None'}{'...' if sanitized and len(sanitized) > 100 else ''}'")
+            logger.info(f"[TTS] Sanitized text: '{sanitized[:100] if sanitized else 'None'}{'...' if sanitized and len(sanitized) > 100 else ''}'")
 
             # Check for very long text that might cause memory issues
             if len(sanitized) > 5000:
-                print(f"[TTS] Warning: Very long text ({len(sanitized)} chars), truncating to prevent memory issues")
+                logger.info(f"[TTS] Warning: Very long text ({len(sanitized)} chars), truncating to prevent memory issues")
                 sanitized = sanitized[:5000] + "... (text truncated for performance)"
 
             if not sanitized.strip():
                 core.tts.speak_text("No text selected.")
-                print("[TTS] No text selected after sanitization.")
+                logger.info("[TTS] No text selected after sanitization.")
             else:
-                print(f"Reading from {source}: '{sanitized[:50]}{'...' if len(sanitized) > 50 else ''}'")
+                logger.info(f"Reading from {source}: '{sanitized[:50]}{'...' if len(sanitized) > 50 else ''}'")
                 _update_status("Speaking")
 
                 # Add error handling for TTS to prevent crashes
                 try:
                     core.tts.speak_text(sanitized)
                 except Exception as e:
-                    print(f"[TTS] Error during speech synthesis: {e}")
+                    logger.error(f"[TTS] Error during speech synthesis: {e}")
                     core.tts.speak_text("Error occurred during text to speech processing.")
         else:
             core.tts.speak_text("No text selected.")
-            print("[TTS] No text selected or clipboard is empty.")
+            logger.info("[TTS] No text selected or clipboard is empty.")
         time.sleep(1) # Give a moment for speech to start
     except Exception as e:
-        print(f"ERROR in _read_smart_task: {e}")
+        logger.error(f"ERROR in _read_smart_task: {e}")
         try:
             core.tts.speak_text("Error reading text.")
         except Exception:
@@ -288,7 +331,7 @@ def _read_smart_task():
             try:
                 core.clipboard_manager.copy_to_clipboard(original_clipboard)
             except Exception as e:
-                print(f"Error restoring clipboard: {e}")
+                logger.error(f"Error restoring clipboard: {e}")
         _update_status("Idle")
 
 def _process_text_from_selection_or_clipboard_task(mode_override: str = None):
@@ -312,67 +355,50 @@ def _process_text_from_selection_or_clipboard_task(mode_override: str = None):
             core.clipboard_manager.copy_to_clipboard(original_clipboard)
 
         if not text_to_process:
-            print("No text selected or in clipboard. Nothing to process.")
+            logger.info("No text selected or in clipboard. Nothing to process.")
             _update_status("Idle")
             return
 
         # 2. Process it
-        print(f"Processing {source} with AI...")
+        logger.info(f"Processing {source} with AI...")
         config = load_config()
         mode = mode_override if mode_override else config.get('active_prompt', 'Chat')
         _submit_to_ai(text_to_process, mode)
         
         _update_status("Idle")
     except Exception as e:
-        print(f"Error in _process_text_from_selection_or_clipboard_task: {e}")
+        logger.error(f"Error in _process_text_from_selection_or_clipboard_task: {e}")
         _update_status("Idle")
-
-class AppState:
-    def __init__(self):
-        self.mcp_manager = MCPManager()
-        self.mcp_auto_start = False  # This should be loaded from config
-        self.mcp_log_callback = None
-
-    def register_mcp_log_callback(self, callback):
-        self.mcp_log_callback = callback
-        if self.mcp_manager:
-            self.mcp_manager.set_log_callback(callback)
-
-    def start_mcp(self):
-        self.mcp_manager.start()
-
-    def stop_mcp(self):
-        self.mcp_manager.stop()
-
-    def restart_mcp(self):
-        self.mcp_manager.restart()
-
-    def is_mcp_running(self):
-        return self.mcp_manager.is_running()
-
-    def set_mcp_auto_start(self, value: bool):
-        self.mcp_auto_start = value
-        # Save to config if needed
-
-    def maybe_auto_start_mcp(self):
-        if self.mcp_auto_start and not self.is_mcp_running():
-            self.start_mcp()
 
 # --- Public Functions ---
 def toggle_dictation(is_ai_dictation: bool = False, mode_override: str = None):
     global is_recording, is_ai_dictation_session
     increment_usage("hotkey_usage", "toggle_dictation")
     if not is_recording:
-        print("Starting dictation...")
+        # Privacy gate: microphone access toggle must actually gate recording.
+        if not load_config().get('privacy', {}).get('enable_microphone', True):
+            logger.info("Dictation ignored: microphone access is disabled in Privacy settings.")
+            return
+        logger.info("Starting dictation...")
         is_ai_dictation_session = is_ai_dictation
-        core.audio_capture.start_capture()
         is_recording = True
+        started_path = core.audio_capture.start_capture()
+        if started_path is None:
+            is_recording = False
+            logger.info("Dictation did not start (recorder busy or unavailable).")
+            return
         _update_status("Listening")
     else:
-        print("Stopping dictation...")
-        core.audio_capture.stop_capture()
+        logger.info("Stopping dictation...")
         is_recording = False
-        processing_thread = threading.Thread(target=_processing_task, args=(is_ai_dictation_session, mode_override))
+        audio_path = core.audio_capture.stop_capture()
+        if not audio_path:
+            logger.info("No usable recording captured; nothing to transcribe.")
+            _update_status("Idle")
+            return
+        processing_thread = threading.Thread(
+            target=_processing_task, args=(is_ai_dictation_session, mode_override, audio_path), daemon=True
+        )
         processing_thread.start()
 
 def speak_from_clipboard():

@@ -40,10 +40,17 @@ def health() -> str:
 
 
 @app.tool()
-def speak(text: str) -> Dict[str, Any]:
+def speak(text: str, **options: Any) -> Dict[str, Any]:
     """Speak a single line using the app's configured TTS."""
     if not isinstance(text, str) or not text.strip():
         return {"error": "Missing or invalid 'text'"}
+    # Allow optional parameters such as voice, language, or speed without failing.
+    if options:
+        print(
+            f"[MCP] speak(): ignoring extra options {sorted(options.keys())}",
+            file=sys.stderr,
+            flush=True,
+        )
     try:
         core_tts.speak_text(text)
         return {"status": "accepted", "queued": 1}
@@ -52,20 +59,47 @@ def speak(text: str) -> Dict[str, Any]:
 
 
 @app.tool()
-def speak_batch(items: List[Union[str, Dict[str, Any]]]) -> Dict[str, Any]:
+def speak_batch(
+    items: List[Union[str, Dict[str, Any]]] | None = None,
+    **options: Any,
+) -> Dict[str, Any]:
     """Speak multiple items sequentially.
 
     Each item can be a string or an object with a 'text' field.
     """
-    if not isinstance(items, list) or not items:
-        return {"error": "Missing or empty 'items' array"}
+    raw_entries: List[Any] = []
+
+    if isinstance(items, list):
+        raw_entries.extend(items)
+    elif items is not None:
+        raw_entries.append(items)
+
+    extra_texts = options.pop("texts", None)
+    if isinstance(extra_texts, list):
+        raw_entries.extend(extra_texts)
+    elif extra_texts is not None:
+        raw_entries.append(extra_texts)
+
+    if options:
+        print(
+            f"[MCP] speak_batch(): ignoring extra options {sorted(options.keys())}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    if not raw_entries:
+        return {"error": "No valid text entries provided"}
+
     accepted = 0
     try:
-        for it in items:
+        for it in raw_entries:
             t = it.get("text") if isinstance(it, dict) else it
-            if not isinstance(t, str) or not t.strip():
+            if not isinstance(t, str):
                 continue
-            core_tts.speak_text(t)
+            stripped = t.strip()
+            if not stripped:
+                continue
+            core_tts.speak_text(stripped)
             accepted += 1
         return {"status": "accepted", "queued": accepted}
     except Exception as e:  # pragma: no cover - defensive

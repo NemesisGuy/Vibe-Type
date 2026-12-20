@@ -1,5 +1,11 @@
 # gui/tray_app.py
 
+import os
+import sys
+import atexit
+import subprocess
+import time
+from tkinter import messagebox
 import pystray
 from pystray import MenuItem as item
 from PIL import Image, ImageDraw
@@ -12,7 +18,11 @@ import webbrowser
 from core.config_manager import load_config, save_config
 import gui.settings_window
 from gui.status_overlay import StatusOverlay
-from core.app_state import register_status_callback, register_command_queue
+from core import app_state as _app_state
+from core.app_state import register_status_callback, register_command_queue, stop_mcp, interrupt_speech, toggle_dictation, is_mcp_running
+from core.api_manager import stop_api_server, is_api_running as _api_is_running
+from core.audio_capture import get_input_device_details, resolve_input_device_index
+from core.tts import get_output_device_details, resolve_output_device_index
 
 class TrayApplication:
     """Manages the system tray icon and application lifecycle in a stable, multi-threaded way."""
@@ -21,11 +31,14 @@ class TrayApplication:
         self.root = root
         self.command_queue = queue.Queue()
         self.settings_window = None
+        self.tray_icon = None  # Assigned in the tray thread; callbacks may fire before that
         self.status_overlay = StatusOverlay(self.root) # Create the overlay window
 
         # --- State Management ---
         self.status_lock = threading.Lock()
         self.status = "VibeType - Idle"
+        self._device_cache = {"ts": 0.0, "inputs": [], "outputs": []}
+        self._server_status_cache = {"ts": 0.0, "text": "Servers: …"}
         self._load_state_from_config()
 
         # --- Icon Management ---
@@ -41,11 +54,69 @@ class TrayApplication:
         # Register callbacks after core components are initialized.
         register_status_callback(self._update_status_and_overlay) # Use the new combined callback
         register_command_queue(self.command_queue)
+        # Last-resort child cleanup on interpreter shutdown (Ctrl+C, sys.exit).
+        # Tray Exit/Restart already stop children explicitly; this covers the rest.
+        atexit.register(self._stop_child_services)
 
     def _load_state_from_config(self):
         config = load_config()
-        self.ai_mode = config.get('ai_mode', 'Assistant')
+        # The active prompt mode core actually reads (keys match Ollama.prompts).
+        self.ai_mode = config.get('active_prompt', 'Chat')
         self.show_overlay = config.get('user_experience', {}).get('show_status_overlay', True)
+        self._mic_index = resolve_input_device_index(config)
+        self._speaker_index = resolve_output_device_index(config)
+
+    def _devices_cached(self):
+        """Input/output device lists, re-enumerated at most every 15 s."""
+        now = time.time()
+        if now - self._device_cache["ts"] > 15:
+            try:
+                self._device_cache["inputs"] = get_input_device_details()
+            except Exception:
+                pass
+            try:
+                self._device_cache["outputs"] = get_output_device_details()
+            except Exception:
+                pass
+            self._device_cache["ts"] = now
+        return self._device_cache["inputs"], self._device_cache["outputs"]
+
+    def _set_mic_device(self, index, name, hostapi):
+        config = load_config()
+        config['input_device_index'] = index
+        config['input_device_name'] = name
+        config['input_device_hostapi'] = hostapi
+        save_config(config)
+        self._mic_index = index
+        print(f"Microphone set to {index}: {name} ({hostapi})")
+        if self.tray_icon:
+            self.tray_icon.update_menu()
+
+    def _set_speaker_device(self, index, name, hostapi):
+        config = load_config()
+        audio_cfg = config.setdefault('audio', {})
+        audio_cfg['output_device_index'] = index
+        audio_cfg['output_device_name'] = name
+        audio_cfg['output_device_hostapi'] = hostapi
+        save_config(config)
+        self._speaker_index = index
+        print(f"Speaker set to {index}: {name} ({hostapi})")
+        if self.tray_icon:
+            self.tray_icon.update_menu()
+
+    def _server_status_text(self):
+        now = time.time()
+        if now - self._server_status_cache["ts"] > 15:
+            try:
+                api_state = _api_is_running()
+            except Exception:
+                api_state = "error"
+            try:
+                mcp_state = "running" if is_mcp_running() else "stopped"
+            except Exception:
+                mcp_state = "error"
+            self._server_status_cache = {"ts": now, "text": f"API: {api_state} · MCP: {mcp_state}"}
+        return self._server_status_cache["text"]
 
     def _create_image(self, width, height, color1, color2):
         image = Image.new("RGB", (width, height), color1)
@@ -66,31 +137,114 @@ class TrayApplication:
             if self.root.winfo_exists():
                 self.root.after(100, self._process_queue)
 
-    def _open_settings(self):
+    def _open_settings(self, open_tab=None):
         if self.settings_window and self.settings_window.winfo_exists():
             self.settings_window.deiconify()
             self.settings_window.lift()
             self.settings_window.focus_force()
             return
-        
-        self.settings_window = gui.settings_window.create_settings_window(self.root, self._on_settings_saved)
-        self.settings_window.deiconify()
-        self.settings_window.lift()
-        self.settings_window.focus_force()
+
+        try:
+            self.settings_window = gui.settings_window.create_settings_window(
+                self.root, self._on_settings_saved, on_restart_callback=self._restart, open_tab=open_tab
+            )
+        except Exception as e:
+            # Never leave a grabbed, half-built modal window behind.
+            print(f"Failed to open Settings: {e}")
+            self.settings_window = None
+            try:
+                self.root.grab_release()
+            except Exception:
+                pass
+            for child in self.root.winfo_children():
+                if isinstance(child, tk.Toplevel):
+                    try:
+                        child.destroy()
+                    except Exception:
+                        pass
+            messagebox.showerror("Settings", f"Could not open Settings:\n{e}")
+            return
+        if self.settings_window:
+            self.settings_window.deiconify()
+            self.settings_window.lift()
+            self.settings_window.focus_force()
+
+    def _open_about(self):
+        self._open_settings(open_tab="About")
 
     def _on_settings_saved(self):
         self._load_state_from_config()
         if self.tray_icon:
             self.tray_icon.update_menu()
 
+    def _kill_process_tree(self, pid):
+        """Kill a child process and its descendants (venv launcher -> base python)."""
+        if not pid:
+            return
+        try:
+            subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'],
+                           capture_output=True, timeout=10)
+        except Exception as e:
+            print(f"Failed to kill child process tree {pid}: {e}")
+
+    def _stop_child_services(self):
+        """Stop MCP/API subprocesses so ports 9031/9032 are freed for the next instance."""
+        # MCP (subprocess via app_state)
+        try:
+            mcp_pid = None
+            proc = getattr(getattr(_app_state, '_mcp_manager', None), 'proc', None)
+            if proc is not None:
+                mcp_pid = proc.pid
+            stop_mcp()
+            self._kill_process_tree(mcp_pid)
+        except Exception as e:
+            print(f"Error stopping MCP server: {e}")
+        # API subprocess started by VibeType.maybe_start_api_server (__main__ global)
+        try:
+            api_proc = getattr(sys.modules.get('__main__'), '_api_proc', None)
+            if api_proc is not None and api_proc.poll() is None:
+                self._kill_process_tree(api_proc.pid)
+        except Exception as e:
+            print(f"Error stopping API server process: {e}")
+        # API server started from the Settings tab (daemon multiprocessing child)
+        try:
+            stop_api_server()
+        except Exception as e:
+            print(f"Error stopping API server: {e}")
+
     def _shutdown(self):
         print("Shutdown command received. Stopping services...")
+        self._stop_child_services()
         if self.tray_icon:
             self.tray_icon.stop()
         if self.status_overlay:
             self.status_overlay.destroy()
         if self.root.winfo_exists():
             self.root.quit()
+
+    def _restart(self):
+        print("Restart command received. Starting new instance...")
+        self._stop_child_services()
+        time.sleep(1)  # Let the OS release ports 9031/9032
+
+        script = sys.argv[0] if sys.argv else 'VibeType.py'
+        if not os.path.isabs(script):
+            script = os.path.join(os.getcwd(), script)
+        env = os.environ.copy()
+        env.setdefault('PYTHONIOENCODING', 'utf-8')
+        creationflags = 0
+        if os.name == 'nt':
+            creationflags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+        try:
+            new_proc = subprocess.Popen(
+                [sys.executable, script] + sys.argv[1:],
+                cwd=os.getcwd(), env=env, creationflags=creationflags, close_fds=True,
+            )
+        except Exception as e:
+            print(f"Restart failed to start new instance, staying alive: {e}")
+            return
+        print(f"Restart: new instance started with PID {new_proc.pid}. Exiting current instance...")
+        self._shutdown()
 
     # --- Methods to be called from the Tray Icon Thread ---
 
@@ -133,24 +287,60 @@ class TrayApplication:
         yield item(status_text, None, enabled=False)
         yield pystray.Menu.SEPARATOR
         yield item('Settings', lambda: self.command_queue.put(('_open_settings', ())))
+        yield item('Toggle Dictation', lambda: toggle_dictation(is_ai_dictation=False))
         yield item(
             'AI Mode',
             pystray.Menu(
-                item('Assistant', lambda: self._set_ai_mode('Assistant'), checked=lambda item: self.ai_mode == 'Assistant', radio=True),
-                item('Corrector', lambda: self._set_ai_mode('Corrector'), checked=lambda item: self.ai_mode == 'Corrector', radio=True),
-                item('Summarizer', lambda: self._set_ai_mode('Summarizer'), checked=lambda item: self.ai_mode == 'Summarizer', radio=True)
+                item('Chat', lambda: self._set_ai_mode('Chat'), checked=lambda item: self.ai_mode == 'Chat', radio=True),
+                item('Explain', lambda: self._set_ai_mode('Explain'), checked=lambda item: self.ai_mode == 'Explain', radio=True),
+                item('Summarize', lambda: self._set_ai_mode('Summarize'), checked=lambda item: self.ai_mode == 'Summarize', radio=True),
+                item('Correct', lambda: self._set_ai_mode('Correct'), checked=lambda item: self.ai_mode == 'Correct', radio=True)
             )
         )
+        _mic_devices, _spk_devices = self._devices_cached()
+
+        def _mic_action(idx, nm, ha):
+            return lambda: self._set_mic_device(idx, nm, ha)
+
+        def _spk_action(idx, nm, ha):
+            return lambda: self._set_speaker_device(idx, nm, ha)
+
+        def _mic_checked(idx):
+            return lambda _item: self._mic_index == idx
+
+        def _spk_checked(idx):
+            return lambda _item: self._speaker_index == idx
+
+        yield item(
+            'Microphone',
+            pystray.Menu(*[
+                item(d['name'], _mic_action(d['index'], d['name'], d['hostapi']),
+                     checked=_mic_checked(d['index']), radio=True)
+                for d in _mic_devices
+            ]) if _mic_devices else pystray.Menu(item('(no microphones found)', None, enabled=False))
+        )
+        yield item(
+            'Speaker',
+            pystray.Menu(*[
+                item(d['name'], _spk_action(d['index'], d['name'], d['hostapi']),
+                     checked=_spk_checked(d['index']), radio=True)
+                for d in _spk_devices
+            ]) if _spk_devices else pystray.Menu(item('(no speakers found)', None, enabled=False))
+        )
+        yield item(self._server_status_text(), None, enabled=False)
         yield item('Show Status Overlay', self._toggle_overlay, checked=lambda item: self.show_overlay)
         yield pystray.Menu.SEPARATOR
-        yield item('Help', lambda: webbrowser.open("https://github.com/thewh1teagle/vibetranscribe"))
+        yield item('Help', lambda: webbrowser.open("https://github.com/NemesisGuy/Vibe-Type"))
+        yield item('About', lambda: self.command_queue.put(('_open_about', ())))
+        yield item('Stop Speaking', lambda: interrupt_speech())
+        yield item('Restart', lambda: self.command_queue.put(('_restart', ())))
         yield item('Exit', lambda: self.command_queue.put(('_shutdown', ())))
 
     def _set_ai_mode(self, mode_name: str):
         print(f"Setting AI mode to: {mode_name}")
         self.ai_mode = mode_name
         config = load_config()
-        config['ai_mode'] = mode_name
+        config['active_prompt'] = mode_name
         save_config(config)
         if self.tray_icon:
             self.tray_icon.update_menu()
@@ -158,7 +348,10 @@ class TrayApplication:
     def _run_tray_icon(self):
         """The target for the tray icon thread."""
         initial_icon = self.status_icons["Idle"]
-        self.tray_icon = pystray.Icon("VibeType", initial_icon, "VibeType", menu=self._get_menu())
+        self.tray_icon = pystray.Icon(
+            "VibeType", initial_icon, "VibeType", menu=self._get_menu(),
+            default=item('Settings', lambda: self.command_queue.put(('_open_settings', ()))),
+        )
         print("Starting tray icon...")
         self.tray_icon.run()
 

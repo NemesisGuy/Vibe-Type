@@ -91,10 +91,10 @@ class PiperTTS:
         samples, sample_rate = self.synthesize_to_memory(text, speaker_name, length_scale=length_scale)
         sf.write(output_path, samples, sample_rate)
 
-    def stream(self, text: str, speaker_name: str = None, length_scale: float = None):
+    def stream(self, text: str, speaker_name: str = None, length_scale: float = None, device_index: int = None):
         """Synthesizes a single piece of text and plays it directly."""
         samples, sample_rate = self.synthesize_to_memory(text, speaker_name, length_scale=length_scale)
-        sd.play(samples, sample_rate)
+        sd.play(samples, sample_rate, device=device_index)
         sd.wait()
 
     def _phoneme_to_ids(self, phonemes: list[str]) -> list[int]:
