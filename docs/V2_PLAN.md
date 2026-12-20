@@ -6,13 +6,19 @@ GUI. Nothing here is implemented yet — decision gates are marked §7.
 
 ## TL;DR recommendation
 
-**Tauri 2 shell + web frontend (Svelte or React) + the existing Python
-backend as a sidecar**, talking over an expanded localhost HTTP API.
-Engines become **manifest-driven plugins** (builtin, user-installed, or
-bring-your-own-model) registered in a central engine registry. Themes are
-design-token JSON driving CSS variables. The Python engine code, whisper.cpp,
-speech.cpp, and ONNX models all carry over unchanged — only the GUI layer
-and the engine-selection plumbing are new.
+**Revised after external review (2026-12-20): Python-first desktop app —
+core services extracted from the GUI, then a PySide6/Qt6 shell on top.**
+Engines become manifest-driven adapters (internal first, user-installable
+subprocess engines second — no marketplace initially). Themes are design
+tokens/QSS. The Python engine code, whisper.cpp, speech.cpp, and ONNX
+models all carry over unchanged; heavy/native engines run as isolated
+worker subprocesses so a native crash (see known-bugs §15) cannot take
+down the tray app. Tauri + web frontend remains a documented alternative
+only if a web-grade dashboard becomes a product requirement (§3, §9).
+
+Original recommendation (superseded): Tauri 2 shell + web frontend (Svelte
+or React) + the existing Python backend as a sidecar over localhost
+HTTP/SSE.
 
 ## 0. Desktop-first principle (non-negotiable)
 
@@ -207,10 +213,58 @@ forms from the schema — new engines appear in UI with zero app code changes.
 | Phase | Scope | Gate |
 |---|---|---|
 | V1.0 | Close audit partials, commit + tag, decide default STT engine from real-recording A/B | User sign-off |
-| V2.0 MVP | Tauri shell + web settings parity + dictation flow + builtin engines (whisper/parakeet/kokoro/piper/sapi/openai/re-use) + model manager | **Decide frontend stack (Svelte vs React) and sidecar packaging** |
-| V2.1 | Plugin SDK: manifests, BYO-model wizards, user engine folders, schema-generated settings | Security review of `python`/`http` entry types |
-| V2.2 | Theme editor + community registry index; ZipVoice as downloadable engine pack; auto-update | — |
-| V2.3 (optional) | Rust host absorbs hotkey/audio capture for latency; Python engines become pure workers | Only if profiling demands it |
+| V2.0-prep | **Core extraction (GUI-agnostic):** `core/engines/` adapters wrapping today's whisper/parakeet/kokoro/piper/sapi/openai/re-use code; services for audio capture, injection, config — zero behavior change, existing tests as guardrail | Adapter tests green |
+| V2.0 MVP | **PySide6 shell:** tray, hotkeys, dashboard overlay, settings parity, engine registry (builtin engines), model manager; PyInstaller packaging reused | **Prototype QML overlay vs Widgets evidence** |
+| V2.1 | Manifest-driven subprocess engines + BYO-model wizards (whisper.cpp/Parakeet/ONNX templates); schema-generated engine settings pages | Security review of entry types (subprocess by default; in-process Python only for builtin/trusted) |
+| V2.2 | Themes (design tokens/QSS), dictation history (optional SQLite for search), ZipVoice as downloadable engine pack, auto-update | — |
+| V2.3 (optional) | Tauri/web frontend evaluated only if a web dashboard becomes a product requirement; Rust host absorbs hotkey/audio capture for latency | Only if profiling/product demands it |
+
+### 7.1 External review synthesis (2026-12-20)
+
+An external review (ChatGPT) argued for Python + PySide6 over Tauri,
+worker-process isolation for native engines, internal adapters before any
+plugin marketplace, and incremental migration over a rewrite. Assessment
+against this codebase:
+
+- **Agreed — single runtime wins here.** V1's pain this year was process
+  lifecycle (orphans, ports, frozen children). PySide6 removes the
+  GUI↔backend IPC class of bugs entirely; Tauri would reintroduce it
+  (sidecar spawn, HTTP/SSE, auth) to solve a styling problem.
+- **Agreed — isolate native engines in workers.** The Kokoro hard crash
+  (§15) proves in-process native risk is real. STT/TTS/enhance workers as
+  subprocesses with structured IPC (stdin/stdout JSON lines or pipes),
+  supervised by the core, bound this failure class. Lightweight Python
+  adapters (SAPI) can stay in-process.
+- **Agreed — adapters before marketplace.** Manifests for *builtin
+  subprocess* engines first; user-installed engines later, subprocess-only
+  (never arbitrary third-party Python in-process), with declared
+  permissions shown before enabling.
+- **Agreed on licensing:** PySide6 under LGPL with dynamic linking is
+  commercial-friendly; QFluentWidgets (GPLv3/commercial) should be avoided
+  unless deliberately licensed — build the Fluent look with Qt Widgets +
+  QSS design tokens instead.
+- **Nuance 1 — QML prototype:** before committing Widgets-only, prototype
+  the dictation overlay/dashboard in Qt Quick (QML) — it gives the
+  animated, web-like feel inside the same Qt6/Python runtime.
+- **Nuance 2 — keep PyInstaller:** `pyside6-deploy`/Nuitka is unproven in
+  this repo; the current PyInstaller spec just got verified end-to-end.
+  Don't churn packaging again without a concrete failure.
+- **Nuance 3 — RNNoise** is a good candidate builtin enhancement engine
+  (tiny, CPU, ONNX-friendly) alongside RE-USE; add via the enhance adapter.
+
+### 7.2 Module migration map (current → V2)
+
+| Current module | V2 home | Action |
+|---|---|---|
+| `gui/tray_app.py`, `gui/status_overlay.py` | PySide6 host (`app/tray.py`, overlay window) | Rewrite shell; keep queue-marshal pattern |
+| `gui/settings_window.py` (+ extracted tabs/meter/helpers) | PySide6 settings pages | Rewrite UI; logic (lazy loads, guards, save reload-merge) carried over as service calls |
+| `core/app_state.py` | `core/application.py` (orchestrator) + services | Extract pipeline state machine from GUI callbacks |
+| `core/audio_capture.py` | `core/audio/` (capture service) | Keep; add worker isolation for devices |
+| `core/transcription.py`, `core/audio_enhance.py` | `core/engines/stt/*`, `core/engines/enhance/*` adapters | Wrap existing subprocess code behind protocols |
+| `core/tts.py` | `core/engines/tts/*` adapters + TTS service (queue/worker/bounded queue retained) | Split per-engine; symbol mapper moves to TTS service |
+| `core/config_manager.py`, `core/encryption.py` | `core/config/` (JSON + DPAPI, unchanged) | Keep; add schema-version migrations |
+| `api/api.py`, `MCP/` | External integrations (unchanged) | Keep as-is; not on the critical path of the GUI |
+| `VibeType.py` lifecycle | `app/main.py` (frozen entry flags retained for workers) | Keep Job Object + child cleanup patterns |
 
 Risks: Tauri sidecar startup cost (frozen Python is slow to boot — mitigate
 with a splash/loading state and lazy engine loads); WebView2 absence on old
@@ -220,8 +274,9 @@ declare permissions and the UI must show them before enabling an engine).
 
 ## 8. Decision needed from you
 
-1. **Frontend stack:** Tauri + Svelte (recommended) vs Tauri + React vs
-   CustomTkinter reskin of V1 as an interim 1.5?
+1. **Frontend stack:** PySide6 Widgets + QSS design system (recommended,
+   per §7.1) with a QML prototype for the overlay/dashboard screen — or
+   still Tauri + web if a web-grade dashboard becomes a hard requirement?
 2. **Default STT engine for 1.0:** Parakeet (eval winner) or Whisper-small
    (incumbent with VAD options)?
 3. **Monetization intent:** free/open-source vs paid — decides widget-library
