@@ -73,7 +73,7 @@ here requires a rewrite — the fixes are mostly small and mechanical — but
 | B14 | Fixed | Reload-merge on save; numeric-entry crash guards |
 | B15 | Fixed | Accurate restart messaging + Restart button in save dialog |
 | B16 | Partial | Stop Speaking + Toggle Dictation + About (version dialog) + left-click opens Settings added; device submenus/server status still open |
-| B17 | Partial | Dead files removed/moved, meter + helpers extracted; full monolith split deferred |
+| B17 | Partial | Dead files removed/moved; meter, linked-entry helper, and API/MCP/Hardware tabs extracted to `gui/mic_level.py`, `gui/settings_helpers.py`, `gui/settings_tabs.py`; remaining tabs (General/Hotkeys/AI/TTS/Audio/Models) still in the main function |
 | B18 | Partial | Enhance failures logged (binaries now shipped, so mostly moot) |
 | B19 | Fixed | Session temps cleaned; transcript filenames now microsecond-resolution |
 | B20 | Partial | Hygiene fixed in-tree; working tree still uncommitted (user to commit) |

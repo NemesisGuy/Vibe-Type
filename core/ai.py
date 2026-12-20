@@ -42,6 +42,10 @@ def get_ai_response(prompt: str, mode: str, use_fillers: bool = True, tts_callba
         tts_callback: Function to call for TTS (voice, text, language, speed)
     """
     config = load_config()
+
+    if config.get('active_ai_provider', 'Ollama') == 'Cohere':
+        return _get_cohere_response(prompt, mode, config)
+
     ollama_config = config.get('ai_providers', {}).get('Ollama', {})
 
     # Local-only mode: the configured Ollama endpoint may be remote; refuse
@@ -163,6 +167,51 @@ def get_ai_response(prompt: str, mode: str, use_fillers: bool = True, tts_callba
         error_message = f"Failed to decode Ollama response: {e}\nResponse text: {response.text}"
         print(error_message)
         return error_message
+
+def _get_cohere_response(prompt: str, mode: str, config: dict) -> str:
+    """Cohere Chat API (v2) response path for active_ai_provider='Cohere'."""
+    cohere_config = config.get('ai_providers', {}).get('Cohere', {})
+    if not cohere_config.get('enabled'):
+        return "Cohere is not enabled in the settings."
+    if config.get('privacy', {}).get('local_only_mode', False):
+        return "Local-only mode is enabled; Cohere is a remote service and the request was blocked."
+    api_key = cohere_config.get('api_key', '')
+    if not api_key or 'YOUR_API_KEY' in api_key:
+        return "Cohere API key is not configured."
+    model = cohere_config.get('model', 'command-r')
+    default_prompts = {
+        "Summarize": "Summarize the following text, focusing on the key points and main ideas.",
+        "Explain": "Explain the following text in simple and easy-to-understand terms. Use analogies or examples if helpful.",
+        "Correct": "Correct any grammatical errors, spelling mistakes, or typos in the following text. Preserve the original meaning.",
+        "Chat": "You are a helpful AI assistant. Respond to the user's query in a conversational and informative manner.",
+    }
+    system_prompt = cohere_config.get('prompts', {}).get(mode, default_prompts.get(mode, ''))
+    try:
+        response = requests.post(
+            "https://api.cohere.com/v2/chat",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": prompt},
+                ],
+            },
+            timeout=60,
+        )
+        response.raise_for_status()
+        data = response.json()
+        # v2 shape: message.content = [{type: text, text: ...}]
+        try:
+            text = data["message"]["content"][0]["text"]
+        except (KeyError, IndexError, TypeError):
+            text = data.get("text", "")
+        return (text or "").strip()
+    except requests.exceptions.RequestException as e:
+        return f"Failed to get response from Cohere: {e}"
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
+        return f"Failed to decode Cohere response: {e}"
+
 
 def test_ollama_connection(api_url: str):
     """Tests the connection to the Ollama API server."""

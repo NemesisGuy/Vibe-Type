@@ -35,8 +35,9 @@ def api_ok(payload, code=200):
     return resp
 
 def api_error(message, code=500, details=None):
+    # Full detail stays in server logs; clients get a generic message.
     logger.error(f"API error: {message} | Details: {details}")
-    resp = make_response(jsonify({"status": "error", "message": message, "details": details}), code)
+    resp = make_response(jsonify({"status": "error", "message": message}), code)
     resp.headers['Connection'] = 'close'
     return resp
 

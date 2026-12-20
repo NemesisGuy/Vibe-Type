@@ -228,6 +228,8 @@ def _processing_task_locked(is_ai_task: bool, mode_override: str = None, audio_p
             enhanced_path = core.audio_enhance.enhance_audio_file(audio_path)
             if enhanced_path:
                 audio_path = enhanced_path
+            else:
+                _update_status("Transcribing (cleanup unavailable)")
         try:
             transcribed_text = core.transcription.transcribe_audio(audio_path)
         except core.transcription.TranscriptionError as e:

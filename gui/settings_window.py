@@ -14,6 +14,7 @@ from core.config_manager import load_config, save_config, get_default_input_devi
 from core.audio_capture import get_input_devices, test_input_device, get_input_device_details
 from gui.mic_level import MicLevelMeter
 from gui.settings_helpers import add_linked_entry as _add_linked_entry
+from gui.settings_tabs import build_api_tab, build_mcp_tab, build_hardware_tab
 from core.app_state import (
     register_mcp_log_callback,
     start_mcp,
@@ -26,6 +27,7 @@ from core.app_state import (
 )
 from core.tts import (
     get_available_sapi_voices, get_kokoro_voices, get_output_devices,
+    available_sapi_voices_cache, sapi_initialization_event,
     get_output_device_details, get_default_output_device_index,
     play_test_sound, speak_text, trigger_kokoro_model_download,
     open_benchmark_folder, get_kokoro_models, trigger_kokoro_benchmark,
@@ -117,13 +119,19 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
             window.configure(background=theme_bg)
 
     # --- Data and Maps ---
-    output_devices = get_output_devices()
-    sapi_voices = get_available_sapi_voices()
+    # Lazy: device enumeration + SAPI voice cache populate on first visit
+    # to their tabs (see _lazy_* handlers below) instead of blocking window
+    # construction on PyAudio init / SAPI thread waits.
+    output_devices = {}
+    if sapi_initialization_event.is_set():
+        sapi_voices = list(available_sapi_voices_cache)
+    else:
+        sapi_voices = []
     sapi_voice_map = {desc: index for desc, index in sapi_voices}
     sapi_index_map = {index: desc for desc, index in sapi_voices}
     output_device_map = {name: index for name, index in output_devices.items()}
     output_index_map = {index: name for name, index in output_devices.items()}
-    input_devices = get_input_devices()
+    input_devices = {}
     input_device_map = {name: index for name, index in input_devices.items()}
     input_index_map = {index: name for name, index in input_devices.items()}
 
@@ -162,6 +170,12 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     api_port_var = tk.StringVar(window, value=str(api_config.get('port', 9031)))
     api_host_var = tk.StringVar(window, value=api_config.get('host', '127.0.0.1'))
     api_token_var = tk.StringVar(window, value=api_config.get('token', ''))
+
+    active_ai_provider_var = tk.StringVar(window, value=config.get('active_ai_provider', 'Ollama'))
+    _cohere_cfg_init = config.get('ai_providers', {}).get('Cohere', {})
+    cohere_enabled_var = tk.BooleanVar(window, value=_cohere_cfg_init.get('enabled', False))
+    cohere_api_key_var = tk.StringVar(window, value=_cohere_cfg_init.get('api_key', ''))
+    cohere_model_var = tk.StringVar(window, value=_cohere_cfg_init.get('model', 'command-r'))
 
     ollama_config = config.get('ai_providers', {}).get('Ollama', {})
     ollama_enabled_var = tk.BooleanVar(window, value=ollama_config.get('enabled', False))
@@ -416,7 +430,21 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
 
     refresh_button = ttk.Button(model_frame, text="Refresh", command=lambda: refresh_ollama_models())
     refresh_button.grid(row=0, column=1, padx=(0, 5))
-    refresh_ollama_models(quiet=True) # Initial population, no modal popups during construction
+    # Initial population deferred to first AI tab visit (network call).
+
+    _ollama_lazy_loaded = [False]
+    def _lazy_ollama_init(*_args):
+        if _ollama_lazy_loaded[0]:
+            return
+        try:
+            if notebook.tab(notebook.select(), "text") != "AI":
+                return
+        except Exception:
+            return
+        _ollama_lazy_loaded[0] = True
+        refresh_ollama_models(quiet=True)
+
+    notebook.bind("<<NotebookTabChanged>>", _lazy_ollama_init, add="+")
 
     test_button = ttk.Button(ollama_frame, text="Test Connection", command=lambda: test_ollama_connection(ollama_url_var.get()))
     test_button.grid(row=3, column=0, columnspan=3, pady=5)
@@ -424,8 +452,23 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     # Add thinking fillers checkbox
     ttk.Checkbutton(ollama_frame, text="Use thinking fillers (speaks phrases while AI processes)", variable=use_thinking_fillers_var).grid(row=4, column=0, columnspan=3, sticky="w", padx=5, pady=2)
 
+    provider_frame = ttk.LabelFrame(tabs["AI"], text="AI Provider", padding="10")
+    provider_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
+    provider_frame.columnconfigure(1, weight=1)
+    ttk.Label(provider_frame, text="Active Provider:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
+    ttk.OptionMenu(provider_frame, active_ai_provider_var, active_ai_provider_var.get() or "Ollama", "Ollama", "Cohere").grid(row=0, column=1, sticky="ew", padx=5)
+
+    cohere_frame = ttk.LabelFrame(tabs["AI"], text="Cohere (remote API)", padding="10")
+    cohere_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=5)
+    cohere_frame.columnconfigure(1, weight=1)
+    ttk.Checkbutton(cohere_frame, text="Enable Cohere", variable=cohere_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
+    ttk.Label(cohere_frame, text="API Key:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
+    ttk.Entry(cohere_frame, textvariable=cohere_api_key_var, show="*").grid(row=1, column=1, sticky="ew", padx=5)
+    ttk.Label(cohere_frame, text="Model:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
+    ttk.Entry(cohere_frame, textvariable=cohere_model_var).grid(row=2, column=1, sticky="ew", padx=5)
+
     ai_modes_frame = ttk.LabelFrame(tabs["AI"], text="AI Modes", padding="10")
-    ai_modes_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
+    ai_modes_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=5)
     ai_modes_frame.columnconfigure(0, weight=1)
 
     ai_notebook = ttk.Notebook(ai_modes_frame)
@@ -456,12 +499,12 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         text_widget.insert("1.0", prompt)
 
     ai_output_frame = ttk.LabelFrame(tabs["AI"], text="AI Output", padding="10")
-    ai_output_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=5)
+    ai_output_frame.grid(row=4, column=0, columnspan=2, sticky="ew", pady=5)
     ai_output_frame.columnconfigure(0, weight=1)
     ttk.Checkbutton(ai_output_frame, text="Automatically speak AI responses", variable=ai_speak_response_var).pack(anchor="w")
 
     output_hooks_frame = ttk.LabelFrame(tabs["AI"], text="Output Hooks (Webhook)", padding="10")
-    output_hooks_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=5)
+    output_hooks_frame.grid(row=5, column=0, columnspan=2, sticky="ew", pady=5)
     output_hooks_frame.columnconfigure(1, weight=1)
     ttk.Checkbutton(output_hooks_frame, text="Enable Webhook", variable=webhook_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
     ttk.Label(output_hooks_frame, text="Webhook URL:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
@@ -566,7 +609,8 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     sapi_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
     sapi_frame.columnconfigure(1, weight=1)
     ttk.Label(sapi_frame, text="Voice:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(sapi_frame, sapi_voice_desc_var, initial_sapi_voice_desc or "Select a voice", *(sapi_voice_map.keys())).grid(row=0, column=1, sticky="ew", padx=5)
+    sapi_voice_menu = ttk.OptionMenu(sapi_frame, sapi_voice_desc_var, initial_sapi_voice_desc or "Select a voice", *(sapi_voice_map.keys()))
+    sapi_voice_menu.grid(row=0, column=1, sticky="ew", padx=5)
     
     ttk.Label(sapi_frame, text="Rate (-10 to 10):").grid(row=1, column=0, sticky="w", padx=5, pady=2)
     ttk.Scale(sapi_frame, from_=-10, to=10, orient='horizontal', variable=sapi_rate_var).grid(row=1, column=1, sticky="ew", padx=5)
@@ -588,6 +632,31 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         test_sapi_voice(sapi_test_text_var.get(), voice_index, int(sapi_rate_var.get()), int(sapi_volume_var.get()))
 
     ttk.Button(sapi_test_frame, text="Test Voice", command=run_sapi_test).grid(row=0, column=1, padx=5, pady=5)
+
+    _sapi_lazy_loaded = [False]
+    def _lazy_sapi_init(*_args):
+        nonlocal sapi_voice_map, sapi_index_map
+        if _sapi_lazy_loaded[0]:
+            return
+        try:
+            if notebook.tab(notebook.select(), "text") != "Windows SAPI":
+                return
+        except Exception:
+            return
+        _sapi_lazy_loaded[0] = True
+        voices = get_available_sapi_voices()
+        sapi_voice_map = {desc: index for desc, index in voices}
+        sapi_index_map = {index: desc for desc, index in voices}
+        menu = sapi_voice_menu["menu"]
+        menu.delete(0, "end")
+        for desc in sapi_voice_map:
+            menu.add_command(label=desc, command=lambda v=desc: sapi_voice_desc_var.set(v))
+        if sapi_voice_desc_var.get() not in sapi_voice_map:
+            _desc = sapi_index_map.get(sapi_config.get('voice_index', 0))
+            if _desc:
+                sapi_voice_desc_var.set(_desc)
+
+    notebook.bind("<<NotebookTabChanged>>", _lazy_sapi_init, add="+")
 
     # --- OpenAI TTS Tab ---
     openai_main_frame = ttk.LabelFrame(tabs["OpenAI TTS"], text="OpenAI TTS Settings", padding="10")
@@ -987,45 +1056,19 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
 
     update_zipvoice_preview()
 
-    # --- Hardware Tab ---
-    hardware_frame = ttk.LabelFrame(tabs["Hardware"], text="Execution Providers", padding="10")
-    hardware_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
-    hardware_frame.columnconfigure(1, weight=1)
-    ttk.Label(hardware_frame, text="Kokoro TTS:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, kokoro_execution_provider_var, kokoro_execution_provider_var.get(), "CPU", "CUDA").grid(row=0, column=1, sticky="ew", padx=5)
-    
-    ttk.Label(hardware_frame, text="Piper TTS:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, piper_execution_provider_var, piper_execution_provider_var.get(), "CPU", "CUDA", "Tensorrt").grid(row=1, column=1, sticky="ew", padx=5)
-    
-    ttk.Label(hardware_frame, text="Whisper:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, whisper_execution_provider_var, whisper_execution_provider_var.get(), "CPU", "GPU").grid(row=2, column=1, sticky="ew", padx=5)
-
-    # Whisper model/language: model options come from the actual ggml files
-    # present in models/whisper (ggml-<name>.bin -> <name>).
-    _whisper_models_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "whisper")
-    try:
-        whisper_model_options = sorted(
-            fn[5:-4] for fn in os.listdir(_whisper_models_dir)
-            if fn.startswith("ggml-") and fn.endswith(".bin")
-        )
-    except OSError:
-        whisper_model_options = []
-    if whisper_model_var.get() not in whisper_model_options:
-        whisper_model_options = ([whisper_model_var.get()] if whisper_model_var.get() else []) + whisper_model_options
-    if not whisper_model_options:
-        whisper_model_options = ["base"]
-    ttk.Label(hardware_frame, text="Whisper Model:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, whisper_model_var, whisper_model_var.get() or whisper_model_options[0], *whisper_model_options).grid(row=3, column=1, sticky="ew", padx=5)
-
-    ttk.Label(hardware_frame, text="Whisper Language:").grid(row=4, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, whisper_language_var, whisper_language_var.get() or "en", "en", "auto", "es", "fr", "de", "it", "pt", "ru", "ja", "zh", "ko", "ar", "hi", "nl", "pl", "tr", "uk", "vi").grid(row=4, column=1, sticky="ew", padx=5)
-    ttk.Checkbutton(hardware_frame, text="Whisper VAD (Silero — skips non-speech, can clip quiet speech)", variable=whisper_vad_var).grid(row=5, column=0, columnspan=2, sticky="w", padx=5, pady=2)
-    ttk.Label(hardware_frame, text="VAD Threshold (0.0-1.0):").grid(row=6, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(hardware_frame, textvariable=whisper_vad_threshold_var, width=10).grid(row=6, column=1, sticky="w", padx=5)
-    ttk.Label(hardware_frame, text="Temp Increment (blank = default):").grid(row=7, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(hardware_frame, textvariable=whisper_temp_inc_var, width=10).grid(row=7, column=1, sticky="w", padx=5)
-    ttk.Label(hardware_frame, text="STT Engine:").grid(row=8, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, stt_engine_var, stt_engine_var.get() or "whisper", "whisper", "parakeet").grid(row=8, column=1, sticky="ew", padx=5)
+    # --- Hardware Tab (built in gui/settings_tabs.py) ---
+    build_hardware_tab(
+        tabs["Hardware"],
+        kokoro_execution_provider_var=kokoro_execution_provider_var,
+        piper_execution_provider_var=piper_execution_provider_var,
+        whisper_execution_provider_var=whisper_execution_provider_var,
+        whisper_model_var=whisper_model_var,
+        whisper_language_var=whisper_language_var,
+        whisper_vad_var=whisper_vad_var,
+        whisper_vad_threshold_var=whisper_vad_threshold_var,
+        whisper_temp_inc_var=whisper_temp_inc_var,
+        stt_engine_var=stt_engine_var,
+    )
 
     # --- Audio I/O Tab ---
     audio_io_frame = ttk.Frame(tabs["Audio I/O"], padding="10")
@@ -1127,6 +1170,43 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     ttk.Button(speaker_frame, text="Test Speaker", command=lambda: play_test_sound(device_index=get_selected_device_index())).grid(row=1, column=1, sticky="e", padx=5, pady=5)
     ttk.Label(speaker_frame, text="Note: SAPI tests play through the Windows default output device.").grid(row=2, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
+    # --- Lazy Audio I/O population on first visit ---
+    _audio_lazy_loaded = [False]
+    def _preselect_device(var, device_map, index_map, saved_index, saved_name):
+        desc = index_map.get(saved_index)
+        if desc is None and saved_name:
+            for k in device_map:
+                raw = k.split(': ', 1)[1] if ': ' in k else k
+                if raw.removesuffix(" (default)") == saved_name:
+                    desc = k
+                    break
+        if desc is None:
+            for k in device_map:
+                if k.endswith(" (default)"):
+                    desc = k
+                    break
+        if desc:
+            var.set(desc)
+
+    def _lazy_audio_init(*_args):
+        if _audio_lazy_loaded[0]:
+            return
+        try:
+            if notebook.tab(notebook.select(), "text") != "Audio I/O":
+                return
+        except Exception:
+            return
+        _audio_lazy_loaded[0] = True
+        refresh_input_devices()
+        _preselect_device(mic_desc_var, input_device_map, input_index_map,
+                          config.get('input_device_index'), config.get('input_device_name'))
+        refresh_output_devices()
+        _audio_cfg = config.get('audio', {})
+        _preselect_device(speaker_desc_var, output_device_map, output_index_map,
+                          _audio_cfg.get('output_device_index'), _audio_cfg.get('output_device_name') or '')
+
+    notebook.bind("<<NotebookTabChanged>>", _lazy_audio_init, add="+")
+
     tts_provider_frame = ttk.LabelFrame(audio_io_frame, text="TTS Provider", padding="10")
     tts_provider_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=5)
     tts_provider_frame.columnconfigure(1, weight=1)
@@ -1188,231 +1268,15 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     download_button = ttk.Button(model_buttons_frame, text="Find More Models...", command=open_piper_models_page)
     download_button.grid(row=0, column=2, sticky="e", padx=5)
 
-    # --- API Tab ---
-    api_server_frame = ttk.LabelFrame(tabs["API"], text="API Server Settings", padding="10")
-    api_server_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
-    api_server_frame.columnconfigure(1, weight=1)
+    # --- API Tab (built in gui/settings_tabs.py) ---
+    build_api_tab(tabs["API"], api_enabled_var=api_enabled_var, api_auto_start_var=api_auto_start_var,
+                  api_port_var=api_port_var, api_host_var=api_host_var, api_token_var=api_token_var)
 
-    ttk.Checkbutton(api_server_frame, text="Enable API Server", variable=api_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
-    ttk.Checkbutton(api_server_frame, text="Start Server Automatically on Startup", variable=api_auto_start_var).grid(row=1, column=0, columnspan=2, sticky="w", padx=5)
-
-    ttk.Label(api_server_frame, text="Server Port:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(api_server_frame, textvariable=api_port_var, width=10).grid(row=2, column=1, sticky="ew", padx=5)
-
-    ttk.Label(api_server_frame, text="Bind Host:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(api_server_frame, textvariable=api_host_var, width=10).grid(row=3, column=1, sticky="ew", padx=5)
-
-    ttk.Label(api_server_frame, text="API Token (optional):").grid(row=4, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(api_server_frame, textvariable=api_token_var, width=10, show="*").grid(row=4, column=1, sticky="ew", padx=5)
-
-    # --- API Server Status Indicator ---
-    api_status_var = tk.StringVar()
-    api_status_label = ttk.Label(api_server_frame, textvariable=api_status_var, font=("Segoe UI", 10, "bold"))
-    api_status_label.grid(row=5, column=0, columnspan=2, sticky="w", padx=5, pady=5)
-
-    def update_api_status():
-        status = is_api_running()
-        if status == "running":
-            api_status_var.set("API Server: Running")
-            api_status_label.configure(foreground="green")
-        elif status == "error":
-            api_status_var.set("API Server: Error")
-            api_status_label.configure(foreground="orange")
-        else:
-            api_status_var.set("API Server: Stopped")
-            api_status_label.configure(foreground="red")
-        # Poll every 10 seconds (was 3 seconds)
-        api_status_label.after(10000, update_api_status)
-
-    update_api_status()
-
-    api_controls_frame = ttk.LabelFrame(tabs["API"], text="Server Controls", padding="10")
-    api_controls_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
-    api_controls_frame.columnconfigure(0, weight=1)
-    api_controls_frame.columnconfigure(1, weight=1)
-    api_controls_frame.columnconfigure(2, weight=1)
-
-    def start_and_update():
-        start_api_server()
-        update_api_status()
-    def stop_and_update():
-        stop_api_server()
-        update_api_status()
-    def restart_and_update():
-        restart_api_server()
-        update_api_status()
-
-    ttk.Button(api_controls_frame, text="Start Server", command=start_and_update).grid(row=0, column=0, sticky="ew", padx=5, pady=5)
-    ttk.Button(api_controls_frame, text="Stop Server", command=stop_and_update).grid(row=0, column=1, sticky="ew", padx=5, pady=5)
-    ttk.Button(api_controls_frame, text="Restart Server", command=restart_and_update).grid(row=0, column=2, sticky="ew", padx=5, pady=5)
-
-    # --- MCP Tab ---
-    mcp_frame = ttk.LabelFrame(tabs["MCP"], text="MCP Server", padding="10")
-    mcp_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
-    mcp_frame.columnconfigure(1, weight=1)
-
-    mcp_auto_start_var = tk.BooleanVar(window, value=config.get('mcp', {}).get('auto_start', False))
-    ttk.Checkbutton(mcp_frame, text="Auto-start MCP server on launch", variable=mcp_auto_start_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
-
-    mcp_host_var = tk.StringVar(window, value=config.get('mcp', {}).get('host', '127.0.0.1'))
-    mcp_port_var = tk.StringVar(window, value=str(config.get('mcp', {}).get('port', 9032)))
-    ttk.Label(mcp_frame, text="Bind Host:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(mcp_frame, textvariable=mcp_host_var, width=14).grid(row=1, column=1, sticky="ew", padx=5)
-    ttk.Label(mcp_frame, text="Port:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
-    ttk.Entry(mcp_frame, textvariable=mcp_port_var, width=14).grid(row=2, column=1, sticky="ew", padx=5)
-
-    mcp_status_label = ttk.Label(mcp_frame, text="MCP Status: Unknown")
-    mcp_status_label.grid(row=3, column=0, sticky="w", padx=5, pady=2)
-
-    mcp_log_panel = tk.Text(mcp_frame, height=10, wrap=tk.WORD, relief=tk.SOLID, borderwidth=1, bg=entry_bg, fg=theme_fg, insertbackground=theme_fg)
-    mcp_log_panel.grid(row=4, column=0, columnspan=2, sticky="ew", padx=5, pady=5)
-    mcp_log_panel.configure(state="disabled") # Start disabled
-
-    def populate_mcp_log():
-        mcp_log_panel.configure(state="normal")
-        mcp_log_panel.delete(1.0, tk.END)
-        for line in get_mcp_log_history():
-            mcp_log_panel.insert(tk.END, line + "\n")
-        mcp_log_panel.yview(tk.END)
-        mcp_log_panel.configure(state="disabled")
-
-    def append_mcp_log(line):
-        def _append():
-            try:
-                mcp_log_panel.configure(state="normal")
-                mcp_log_panel.insert(tk.END, line + "\n")
-                mcp_log_panel.yview(tk.END)
-                mcp_log_panel.configure(state="disabled")
-            except tk.TclError:
-                # The window was likely closed; ignore updates
-                pass
-
-        if threading.current_thread() is threading.main_thread():
-            _append()
-        else:
-            try:
-                window.after(0, _append)
-            except tk.TclError:
-                pass
-
-    register_mcp_log_callback(append_mcp_log)
-    populate_mcp_log() # Populate with history on open
-
-    def update_mcp_status():
-        running = is_mcp_running()
-        mcp_status_label.config(text=f"MCP Status: {'Running' if running else 'Stopped'}")
-    update_mcp_status()
-
-    ttk.Button(mcp_frame, text="Start MCP", command=lambda: [start_mcp(), update_mcp_status()]).grid(row=5, column=0, sticky="ew", padx=5, pady=5)
-    ttk.Button(mcp_frame, text="Stop MCP", command=lambda: [stop_mcp(), update_mcp_status()]).grid(row=5, column=1, sticky="ew", padx=5, pady=5)
-    ttk.Button(mcp_frame, text="Restart MCP", command=lambda: [restart_mcp(), update_mcp_status()]).grid(row=6, column=0, sticky="ew", padx=5, pady=5)
-    ttk.Button(mcp_frame, text="Clear Logs", command=lambda: [clear_mcp_log_history(), populate_mcp_log()]).grid(row=6, column=1, sticky="ew", padx=5, pady=5)
-
-    def ping_mcp():
-        host = mcp_host_var.get().strip() or '127.0.0.1'
-        try:
-            port = int(mcp_port_var.get())
-        except (TypeError, ValueError):
-            port = 9032
-        url = f"http://{host}:{port}/health"
-        try:
-            r = requests.get(url, timeout=2.0)
-            ok = (r.status_code == 200 and r.text.strip().lower() == 'ok')
-            if ok:
-                append_mcp_log(f"[GUI] MCP /health OK at {url}")
-                mcp_status_label.config(text="MCP Status: Healthy", foreground="green")
-                messagebox.showinfo("MCP Health", f"OK: {url}")
-            else:
-                append_mcp_log(f"[GUI] MCP /health BAD ({r.status_code}) at {url}")
-                mcp_status_label.config(text="MCP Status: Running (Health check failed)", foreground="orange")
-                messagebox.showwarning("MCP Health", f"Unexpected response ({r.status_code}): {r.text}")
-        except Exception as e:
-            append_mcp_log(f"[GUI] MCP /health ERROR: {e}")
-            mcp_status_label.config(text="MCP Status: Stopped or Unreachable", foreground="red")
-            messagebox.showerror("MCP Health", str(e))
-
-    def mcp_test_speak():
-        host = mcp_host_var.get().strip() or '127.0.0.1'
-        try:
-            port = int(mcp_port_var.get())
-        except (TypeError, ValueError):
-            port = 9032
-        url = f"http://{host}:{port}/speak"
-        payload = {"text": "Hello from VibeType MCP test."}
-        try:
-            r = requests.post(url, json=payload, timeout=3.0)
-            if r.status_code in (200, 202):
-                append_mcp_log("[GUI] MCP /speak accepted (test message queued)")
-                messagebox.showinfo("MCP Test Speak", "Test message queued for playback.")
-            else:
-                append_mcp_log(f"[GUI] MCP /speak failed ({r.status_code}): {r.text}")
-                messagebox.showwarning("MCP Test Speak", f"Failed: {r.status_code}\n{r.text}")
-        except Exception as e:
-            append_mcp_log(f"[GUI] MCP /speak ERROR: {e}")
-            messagebox.showerror("MCP Test Speak", str(e))
-
-    ttk.Button(mcp_frame, text="Ping MCP /health", command=ping_mcp).grid(row=7, column=0, sticky="ew", padx=5, pady=5)
-    ttk.Button(mcp_frame, text="Test Speak (Hello)", command=mcp_test_speak).grid(row=7, column=1, sticky="ew", padx=5, pady=5)
-
-    def mcp_test_speak_batch():
-        host = mcp_host_var.get().strip() or '127.0.0.1'
-        try:
-            port = int(mcp_port_var.get())
-        except (TypeError, ValueError):
-            port = 9032
-        url = f"http://{host}:{port}/speak_batch"
-        payload = {
-            "items": [
-                {"text": "This is the first message."},
-                {"text": "This is the second message, spoken after the first."},
-                {"text": "And this is the final message."}
-            ]
-        }
-        try:
-            r = requests.post(url, json=payload, timeout=5.0)
-            if r.status_code in (200, 202):
-                append_mcp_log(f"[GUI] MCP /speak_batch accepted ({len(payload['items'])} items)")
-                messagebox.showinfo("MCP Test Speak Batch", f"Batch of {len(payload['items'])} messages queued for sequential playback.")
-            else:
-                append_mcp_log(f"[GUI] MCP /speak_batch failed ({r.status_code}): {r.text}")
-                messagebox.showwarning("MCP Test Speak Batch", f"Failed: {r.status_code}\n{r.text}")
-        except Exception as e:
-            append_mcp_log(f"[GUI] MCP /speak_batch ERROR: {e}")
-            messagebox.showerror("MCP Test Speak Batch", str(e))
-
-    def mcp_test_phonemes():
-        host = mcp_host_var.get().strip() or '127.0.0.1'
-        try:
-            port = int(mcp_port_var.get())
-        except (TypeError, ValueError):
-            port = 9032
-        url = f"http://{host}:{port}/phonemes"
-        # Test with a simple English and a multilingual string
-        text_to_test = "Hello world. これは日本語です。"
-        payload = {"text": text_to_test, "language": "Auto-Detect"}
-        try:
-            r = requests.post(url, json=payload, timeout=5.0)
-            if r.status_code == 200:
-                data = r.json()
-                append_mcp_log(f"[GUI] MCP /phonemes OK. Segments: {len(data.get('segments', []))}")
-                # Pretty print the JSON to a message box
-                pretty_json = json.dumps(data, indent=2, ensure_ascii=False)
-                # Show in a new window with a text widget to allow scrolling
-                result_window = tk.Toplevel(window)
-                result_window.title("Phoneme Result")
-                result_text = tk.Text(result_window, wrap=tk.WORD, height=20, width=80, bg=entry_bg, fg=theme_fg, insertbackground=theme_fg)
-                result_text.pack(padx=10, pady=10, fill="both", expand=True)
-                result_text.insert(tk.END, pretty_json)
-                result_text.configure(state="disabled")
-            else:
-                append_mcp_log(f"[GUI] MCP /phonemes failed ({r.status_code}): {r.text}")
-                messagebox.showwarning("MCP Test Phonemes", f"Failed: {r.status_code}\n{r.text}")
-        except Exception as e:
-            append_mcp_log(f"[GUI] MCP /phonemes ERROR: {e}")
-            messagebox.showerror("MCP Test Phonemes", str(e))
-
-    ttk.Button(mcp_frame, text="Test /speak_batch", command=mcp_test_speak_batch).grid(row=8, column=0, sticky="ew", padx=5, pady=5)
-    ttk.Button(mcp_frame, text="Test /phonemes", command=mcp_test_phonemes).grid(row=8, column=1, sticky="ew", padx=5, pady=5)
+    # --- MCP Tab (built in gui/settings_tabs.py) ---
+    _mcp_vars = build_mcp_tab(tabs["MCP"], window, config, entry_bg, theme_fg)
+    mcp_auto_start_var = _mcp_vars.auto_start_var
+    mcp_host_var = _mcp_vars.host_var
+    mcp_port_var = _mcp_vars.port_var
 
     # --- About Tab ---
     from core.version import APP_NAME, __version__ as _app_version, REPO_URL as _repo_url
@@ -1450,7 +1314,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         config = load_config()
         config['theme'] = theme_var.get()
         config['enable_text_injection'] = enable_text_injection_var.get()
-        
+
         api_config_save = config.setdefault('api', {})
         api_config_save['enabled'] = api_enabled_var.get()
         api_config_save['auto_start'] = api_auto_start_var.get()
@@ -1461,14 +1325,17 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         api_config_save['host'] = api_host_var.get().strip() or '127.0.0.1'
         api_config_save['token'] = api_token_var.get().strip()
 
-        # Persist MCP auto-start
-        set_mcp_auto_start(mcp_auto_start_var.get())
-
         ollama_config_save = config.setdefault('ai_providers', {}).setdefault('Ollama', {})
         ollama_config_save['enabled'] = ollama_enabled_var.get()
         ollama_config_save['api_url'] = ollama_url_var.get()
         if ollama_model_var.get() and ollama_model_var.get() != "No models found":
             ollama_config_save['model'] = ollama_model_var.get()
+        config['active_ai_provider'] = active_ai_provider_var.get()
+        _cohere_save = config.setdefault('ai_providers', {}).setdefault('Cohere', {})
+        _cohere_save['enabled'] = cohere_enabled_var.get()
+        _cohere_save['api_key'] = cohere_api_key_var.get()
+        if cohere_model_var.get().strip():
+            _cohere_save['model'] = cohere_model_var.get().strip()
         ollama_config_save['speak_response'] = ai_speak_response_var.get()
         ollama_config_save['use_thinking_fillers'] = use_thinking_fillers_var.get()
         ollama_config_save['webhook_enabled'] = webhook_enabled_var.get()
