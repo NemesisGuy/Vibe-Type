@@ -256,7 +256,7 @@ def build_mcp_tab(tab, window, config, entry_bg, theme_fg):
 
     return SimpleNamespace(auto_start_var=mcp_auto_start_var, host_var=mcp_host_var, port_var=mcp_port_var)
 
-def build_hardware_tab(tab, *, kokoro_execution_provider_var, piper_execution_provider_var,
+def build_hardware_tab(tab, window, *, kokoro_execution_provider_var, piper_execution_provider_var,
                        whisper_execution_provider_var, whisper_model_var, whisper_language_var,
                        whisper_vad_var, whisper_vad_threshold_var, whisper_temp_inc_var, stt_engine_var):
     # --- Hardware Tab ---
@@ -287,7 +287,13 @@ def build_hardware_tab(tab, *, kokoro_execution_provider_var, piper_execution_pr
     if not whisper_model_options:
         whisper_model_options = ["base"]
     ttk.Label(hardware_frame, text="Whisper Model:").grid(row=3, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(hardware_frame, whisper_model_var, whisper_model_var.get() or whisper_model_options[0], *whisper_model_options).grid(row=3, column=1, sticky="ew", padx=5)
+    whisper_model_menu = ttk.OptionMenu(hardware_frame, whisper_model_var, whisper_model_var.get() or whisper_model_options[0], *whisper_model_options)
+    whisper_model_menu.grid(row=3, column=1, sticky="ew", padx=5)
+    _selected_whisper_file = os.path.join(_whisper_models_dir, f"ggml-{whisper_model_var.get()}.bin")
+    whisper_missing_label = None
+    if whisper_model_var.get() and not os.path.exists(_selected_whisper_file):
+        whisper_missing_label = ttk.Label(hardware_frame, text=f"Model file not found: ggml-{whisper_model_var.get()}.bin — download below or see README Setup.")
+        whisper_missing_label.grid(row=9, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
     ttk.Label(hardware_frame, text="Whisper Language:").grid(row=4, column=0, sticky="w", padx=5, pady=2)
     ttk.OptionMenu(hardware_frame, whisper_language_var, whisper_language_var.get() or "en", "en", "auto", "es", "fr", "de", "it", "pt", "ru", "ja", "zh", "ko", "ar", "hi", "nl", "pl", "tr", "uk", "vi").grid(row=4, column=1, sticky="ew", padx=5)
@@ -298,5 +304,86 @@ def build_hardware_tab(tab, *, kokoro_execution_provider_var, piper_execution_pr
     ttk.Entry(hardware_frame, textvariable=whisper_temp_inc_var, width=10).grid(row=7, column=1, sticky="w", padx=5)
     ttk.Label(hardware_frame, text="STT Engine:").grid(row=8, column=0, sticky="w", padx=5, pady=2)
     ttk.OptionMenu(hardware_frame, stt_engine_var, stt_engine_var.get() or "whisper", "whisper", "parakeet").grid(row=8, column=1, sticky="ew", padx=5)
+
+    # --- Model downloads (first-run setup; packaged builds bundle these) ---
+    import threading as _threading
+    from core import model_downloads as _md
+
+    _dl_status_var = tk.StringVar(window, value="")
+    _dl_busy = [False]
+
+    def _start_download(kind, button):
+        if _dl_busy[0]:
+            return
+        _dl_busy[0] = True
+        _orig_text = button.cget("text")
+        button.configure(state="disabled", text="Downloading...")
+
+        def _progress(done, total):
+            def _show():
+                if total:
+                    _dl_status_var.set(f"Downloading... {done // (1024*1024)} / {total // (1024*1024)} MB")
+                else:
+                    _dl_status_var.set(f"Downloading... {done // (1024*1024)} MB")
+            window.after(0, _show)
+
+        def _worker():
+            try:
+                if kind == "whisper":
+                    result = _md.download_whisper_model(whisper_model_var.get() or "small", _progress)
+                elif kind == "silero":
+                    result = _md.download_silero_vad(_progress)
+                elif kind == "parakeet":
+                    result = _md.download_parakeet(_progress)
+                elif kind == "reuse":
+                    _md.download_speech_cpp(_progress)
+                    result = _md.download_reuse(_progress)
+                else:
+                    result = kind
+                message = f"Done: {os.path.basename(str(result))}"
+            except Exception as e:
+                message = f"Download failed: {e}"
+
+            def _done():
+                _dl_busy[0] = False
+                button.configure(state="normal", text=_orig_text)
+                _dl_status_var.set(message)
+                if kind == "whisper":
+                    # Refresh the model dropdown now that the file exists.
+                    try:
+                        _opts = sorted(fn[5:-4] for fn in os.listdir(_whisper_models_dir)
+                                       if fn.startswith("ggml-") and fn.endswith(".bin"))
+                        _menu = whisper_model_menu["menu"]
+                        _menu.delete(0, "end")
+                        for _opt in _opts:
+                            _menu.add_command(label=_opt, command=lambda v=_opt: whisper_model_var.set(v))
+                    except Exception:
+                        pass
+                    if whisper_missing_label is not None:
+                        try:
+                            whisper_missing_label.destroy()
+                        except Exception:
+                            pass
+            window.after(0, _done)
+
+        _threading.Thread(target=_worker, daemon=True).start()
+
+    ttk.Label(hardware_frame, text="Whisper model:").grid(row=10, column=0, sticky="w", padx=5, pady=2)
+    _dl_whisper_btn = ttk.Button(hardware_frame, text="Download selected model")
+    _dl_whisper_btn.configure(command=lambda: _start_download("whisper", _dl_whisper_btn))
+    _dl_whisper_btn.grid(row=10, column=1, sticky="w", padx=5)
+    ttk.Label(hardware_frame, text="Silero VAD (1 MB):").grid(row=11, column=0, sticky="w", padx=5, pady=2)
+    _dl_silero_btn = ttk.Button(hardware_frame, text="Download")
+    _dl_silero_btn.configure(command=lambda: _start_download("silero", _dl_silero_btn))
+    _dl_silero_btn.grid(row=11, column=1, sticky="w", padx=5)
+    ttk.Label(hardware_frame, text="Parakeet STT (668 MB):").grid(row=12, column=0, sticky="w", padx=5, pady=2)
+    _dl_parakeet_btn = ttk.Button(hardware_frame, text="Download")
+    _dl_parakeet_btn.configure(command=lambda: _start_download("parakeet", _dl_parakeet_btn))
+    _dl_parakeet_btn.grid(row=12, column=1, sticky="w", padx=5)
+    ttk.Label(hardware_frame, text="RE-USE cleanup (speech.cpp + 38 MB):").grid(row=13, column=0, sticky="w", padx=5, pady=2)
+    _dl_reuse_btn = ttk.Button(hardware_frame, text="Download")
+    _dl_reuse_btn.configure(command=lambda: _start_download("reuse", _dl_reuse_btn))
+    _dl_reuse_btn.grid(row=13, column=1, sticky="w", padx=5)
+    ttk.Label(hardware_frame, textvariable=_dl_status_var).grid(row=14, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
 

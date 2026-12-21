@@ -42,8 +42,32 @@ A lightweight local MCP server provides simple HTTP endpoints to enqueue speech 
 
 1.  Ensure you have a local [Ollama](https://ollama.com/) server running if you wish to use it.
 2.  Install the required Python dependencies from `requirements.txt`.
-3.  Run `python VibeType.py`.
-4.  Configure your hotkeys, AI provider, and TTS provider from the Settings window.
+3.  Download the model files below (packaged releases already bundle them).
+4.  Run `python VibeType.py`.
+5.  Configure your hotkeys, AI provider, and TTS provider from the Settings window.
+
+### Models (where they come from)
+
+Models are **not** in the git repo (they're large and/or locally licensed).
+From a fresh clone you place these files yourself; a packaged release
+(`dist\VibeType\VibeType.exe`) already includes the keep-set marked ✓.
+
+| What | Where it goes | Already in packaged build? | How to get it |
+|---|---|---|---|
+| Whisper GGUF (`ggml-small.bin` recommended) | `models\whisper\` | ✓ tiny/base/small/medium + Silero VAD | https://huggingface.co/ggerganov/whisper.cpp (files like `ggml-small.bin`) |
+| Silero VAD (`ggml-silero-v5.1.2.bin`, optional) | `models\whisper\` | ✓ | https://huggingface.co/ggml-org/whisper-vad |
+| Parakeet GGUF (optional STT engine) | `models\asr\parakeet-tdt-0.6B-v3-Q8_0.gguf` | ✓ | https://huggingface.co/sakasegawa/NVIDIA-NemotronLabs-RE-USE-GGUF is for RE-USE; Parakeet comes from the speech.cpp model catalog (`bin\speech_cpp\speech.exe pull parakeet-tdt-0.6b-v3:q8_0`) |
+| RE-USE enhancement GGUF + speech.cpp | `models\enhance\` + `bin\speech_cpp\` | ✓ | speech.cpp Windows release zip (github.com/nyosegawa/speech.cpp/releases) + GGUF from https://huggingface.co/sakasegawa/NVIDIA-NemotronLabs-RE-USE-GGUF |
+| whisper.cpp binary | `bin\whisper_new\whisper-cli.exe` (+ DLLs) | ✓ | whisper.cpp release builds |
+| Kokoro ONNX | `models\kokoro\` | ✓ | Settings → Kokoro TTS → **Download Models**, or hexgrad/Kokoro-82M |
+| Piper voices | `models\piper\*.onnx` | ✓ lessac/ryan only | Settings → Models → Import, or "Find More Models" (check each voice's license before redistributing) |
+| ZipVoice (optional) | `.venv_zipvoice\` + HF checkpoint | ✗ (needs its own venv) | `python -m venv .venv_zipvoice`, `pip install -r requirements-zipvoice.txt`; first use downloads the checkpoint from Hugging Face |
+
+For Japanese Kokoro voices also run once: `python -m unidic download`.
+
+Licenses for everything bundled are summarized in `THIRD_PARTY_NOTICES.md`.
+Only distribute models you have the right to redistribute — some Piper
+voices and all cloned character voices are **not** cleared for distribution.
 
 ### Enabling Logging
 

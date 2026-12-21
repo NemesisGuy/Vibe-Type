@@ -72,7 +72,7 @@ here requires a rewrite — the fixes are mostly small and mechanical — but
 | B13 | Fixed | All default hotkeys bound (+ alias) |
 | B14 | Fixed | Reload-merge on save; numeric-entry crash guards |
 | B15 | Fixed | Accurate restart messaging + Restart button in save dialog |
-| B16 | Partial | Stop Speaking + Toggle Dictation + About (version dialog) + left-click opens Settings added; device submenus/server status still open |
+| B16 | Fixed | Stop Speaking, Toggle Dictation, About (version), left-click Settings, mic/speaker tray submenus, live server-status item, log/config folder shortcuts in About tab |
 | B17 | Partial | Dead files removed/moved; meter, linked-entry helper, and API/MCP/Hardware tabs extracted to `gui/mic_level.py`, `gui/settings_helpers.py`, `gui/settings_tabs.py`; remaining tabs (General/Hotkeys/AI/TTS/Audio/Models) still in the main function |
 | B18 | Partial | Enhance failures logged (binaries now shipped, so mostly moot) |
 | B19 | Fixed | Session temps cleaned; transcript filenames now microsecond-resolution |
@@ -83,7 +83,7 @@ here requires a rewrite — the fixes are mostly small and mechanical — but
 | C4 | Fixed | Provider string case-normalized |
 | C5 | Fixed | Anti-alias prefilter on resample |
 | C6 | Fixed | Ports unified on 9031; MCP test buttons read live host/port fields |
-| C7 | Partial | Docs updated this session (API port/auth, storage map, enhance); fresh-clone fetch guide still thin |
+| C7 | Fixed | README Setup now documents every model's source/destination, V1_RELEASE_PLAN covers licensing + release checklist, API port/auth documented |
 | C8 | Partial | Loopback mitigates; error `details` still returned |
 | C9 | Open | MCP stdio/HTTP duplication remains (documented) |
 | C10 | Fixed | sv_ttk unified (Settings + root), System follows Windows light/dark |

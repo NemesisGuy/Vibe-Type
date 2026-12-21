@@ -1137,7 +1137,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
 
     # --- Hardware Tab (built in gui/settings_tabs.py) ---
     build_hardware_tab(
-        tabs["Hardware"],
+        tabs["Hardware"], window,
         kokoro_execution_provider_var=kokoro_execution_provider_var,
         piper_execution_provider_var=piper_execution_provider_var,
         whisper_execution_provider_var=whisper_execution_provider_var,
