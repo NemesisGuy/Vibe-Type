@@ -199,6 +199,11 @@ tmp_*
 temp_recording*.wav
 transcription_output*
 
+# Voice profiles / model weights (never distribute; local-only assets)
+zipvoice_tts/profiles/
+*.gguf
+*.pt
+
 # PyInstaller build output
 dist/
 build/

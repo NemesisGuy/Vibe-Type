@@ -35,9 +35,10 @@ datas += _datas_if_exists('models/kokoro', 'models/kokoro')
 datas += _datas_if_exists('models/asr', 'models/asr')
 # Piper voices: bundle only the configured/default voices, not all ~45
 # voice packs (~3.3 GB). Add more models/piper/<voice>.onnx files here as needed.
+# NOTE: only the two standard open Piper voices below are packaged. Local
+# character/cloned voice models (e.g. vasco.onnx) must NOT be distributed.
 for _piper_file in ('en_US-lessac-medium.onnx', 'en_US-lessac-medium.onnx.json',
-                    'en_US-ryan-medium.onnx', 'en_US-ryan-medium.onnx.json',
-                    'vasco.onnx', 'vasco.onnx.json'):
+                    'en_US-ryan-medium.onnx', 'en_US-ryan-medium.onnx.json'):
     datas += _datas_if_exists(f'models/piper/{_piper_file}', 'models/piper')
 datas += _datas_if_exists('zipvoice_tts/samples', 'zipvoice_tts/samples')
 datas += _datas_if_exists('assets', 'assets')
