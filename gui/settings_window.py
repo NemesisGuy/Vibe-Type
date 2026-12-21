@@ -300,6 +300,57 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     speak_transcription_var = tk.BooleanVar(window, value=audio_config.get('speak_transcription_result', True))
     enhance_enabled_var = tk.BooleanVar(window, value=audio_config.get('enhance_enabled', False))
 
+    # --- TTS provider radio sync ---
+    # Each provider tab's checkbox used to be an independent "Enable" gate,
+    # so several could be on while speech always used the Audio I/O
+    # dropdown's Active Provider (usually Kokoro). Now checking a provider
+    # activates it (and unchecks the rest); the dropdown mirrors the same var.
+    _tts_enable_vars = {
+        'Windows SAPI': sapi_enabled_var,
+        'OpenAI': openai_enabled_var,
+        'Kokoro TTS': kokoro_enabled_var,
+        'Piper TTS': piper_enabled_var,
+        'ZipVoice TTS': zipvoice_enabled_var,
+    }
+    _tts_switching = [False]
+
+    def _tts_provider_activated(provider):
+        if _tts_switching[0]:
+            return
+        _tts_switching[0] = True
+        try:
+            active_tts_provider_var.set(provider)
+            for _name, _var in _tts_enable_vars.items():
+                _var.set(_name == provider)
+        finally:
+            _tts_switching[0] = False
+
+    def _make_tts_radio(provider, var):
+        def _cb(*_a):
+            if var.get():
+                _tts_provider_activated(provider)
+        var.trace_add('write', _cb)
+
+    for _provider_name, _provider_var in _tts_enable_vars.items():
+        _make_tts_radio(_provider_name, _provider_var)
+
+    def _on_active_provider_changed(*_a):
+        if _tts_switching[0]:
+            return
+        _p = active_tts_provider_var.get()
+        if _p in _tts_enable_vars:
+            _tts_switching[0] = True
+            try:
+                for _name, _var in _tts_enable_vars.items():
+                    _var.set(_name == _p)
+            finally:
+                _tts_switching[0] = False
+
+    active_tts_provider_var.trace_add('write', _on_active_provider_changed)
+    _init_provider = active_tts_provider_var.get()
+    if _init_provider in _tts_enable_vars:
+        _tts_provider_activated(_init_provider)
+
     history_config = config.get('history', {})
     transcript_limit_var = tk.StringVar(window, value=str(history_config.get('transcript_limit', 100)))
     hotkeys_vars = {action: [tk.StringVar(window, value=hk) for hk in hotkeys] for action, hotkeys in config.get('hotkeys', {}).items()}
@@ -636,7 +687,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
 
     ttk.Label(sapi_frame, text="Volume (0 to 100):").grid(row=2, column=0, sticky="w", padx=5, pady=2)
     ttk.Scale(sapi_frame, from_=0, to=100, orient='horizontal', variable=sapi_volume_var).grid(row=2, column=1, sticky="ew", padx=5)
-    ttk.Checkbutton(sapi_frame, text="Enable Windows SAPI", variable=sapi_enabled_var).grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+    ttk.Checkbutton(sapi_frame, text="Use as active TTS engine", variable=sapi_enabled_var).grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
     sapi_test_frame = ttk.LabelFrame(tabs["Windows SAPI"], text="Test SAPI Voice", padding="10")
     sapi_test_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
@@ -683,7 +734,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     openai_main_frame = ttk.LabelFrame(tabs["OpenAI TTS"], text="OpenAI TTS Settings", padding="10")
     openai_main_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
     openai_main_frame.columnconfigure(1, weight=1)
-    ttk.Checkbutton(openai_main_frame, text="Enable OpenAI TTS", variable=openai_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
+    ttk.Checkbutton(openai_main_frame, text="Use as active TTS engine", variable=openai_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
     ttk.Label(openai_main_frame, text="API Key:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
     ttk.Entry(openai_main_frame, textvariable=openai_api_key_var, show="*").grid(row=1, column=1, sticky="ew", padx=5)
     ttk.Label(openai_main_frame, text="Voice:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
@@ -710,7 +761,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     kokoro_main_frame = ttk.LabelFrame(tabs["Kokoro TTS"], text="Kokoro TTS Settings", padding="10")
     kokoro_main_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
     kokoro_main_frame.columnconfigure(1, weight=1)
-    ttk.Checkbutton(kokoro_main_frame, text="Enable Kokoro TTS", variable=kokoro_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
+    ttk.Checkbutton(kokoro_main_frame, text="Use as active TTS engine", variable=kokoro_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
     ttk.Label(kokoro_main_frame, text="Model File:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
     # Lazy: model/language/voice lists populate on first Kokoro tab visit
     # (get_kokoro_* initializes the ONNX engine, which blocked window creation).
@@ -890,7 +941,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     piper_main_frame = ttk.LabelFrame(tabs["Piper TTS"], text="Piper TTS Settings", padding="10")
     piper_main_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
     piper_main_frame.columnconfigure(1, weight=1)
-    ttk.Checkbutton(piper_main_frame, text="Enable Piper TTS", variable=piper_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
+    ttk.Checkbutton(piper_main_frame, text="Use as active TTS engine", variable=piper_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
     
     # Create a frame for the model dropdown and its refresh button
     piper_model_frame = ttk.Frame(piper_main_frame)
@@ -985,7 +1036,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     zipvoice_main_frame = ttk.LabelFrame(tabs["ZipVoice TTS"], text="ZipVoice Voice Cloning", padding="10")
     zipvoice_main_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
     zipvoice_main_frame.columnconfigure(1, weight=1)
-    ttk.Checkbutton(zipvoice_main_frame, text="Enable ZipVoice TTS", variable=zipvoice_enabled_var).grid(row=0, column=0, columnspan=3, sticky="w", padx=5)
+    ttk.Checkbutton(zipvoice_main_frame, text="Use as active TTS engine", variable=zipvoice_enabled_var).grid(row=0, column=0, columnspan=3, sticky="w", padx=5)
 
     ttk.Label(zipvoice_main_frame, text="Model Variant:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
     ttk.OptionMenu(zipvoice_main_frame, zipvoice_model_var, zipvoice_model_var.get() or "zipvoice", "zipvoice", "zipvoice_distill").grid(row=1, column=1, sticky="ew", padx=5)
