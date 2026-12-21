@@ -33,6 +33,7 @@ for _whisper_file in ('ggml-tiny.bin', 'ggml-base.bin', 'ggml-small.bin',
 datas += _datas_if_exists('models/enhance', 'models/enhance')
 datas += _datas_if_exists('models/kokoro', 'models/kokoro')
 datas += _datas_if_exists('models/asr', 'models/asr')
+datas += _datas_if_exists('models/pocket_onnx', 'models/pocket_onnx')
 # Piper voices: bundle only the configured/default voices, not all ~45
 # voice packs (~3.3 GB). Add more models/piper/<voice>.onnx files here as needed.
 # NOTE: only the two standard open Piper voices below are packaged. Local
@@ -65,6 +66,7 @@ a = Analysis(
         'kokoro_tts.kokoro_tts',
         'kokoro_onnx',
         'kokoro_onnx.config',
+        'sentencepiece',
         'misaki',
         'piper_tts.piper_tts',
         'uvicorn',

@@ -24,10 +24,14 @@ This file ships with releases (see `LICENSE` files alongside the models in
   release plan in `docs/V1_RELEASE_PLAN.md`); only voices with permissive
   licenses may be bundled in a public release. Character/cloned voices
   downloaded locally by users are not distributed with VibeType.
-- **Pocket TTS** (optional engine, `core/pocket_worker.py`) — weights
-  (kyutai/pocket-tts) are **not bundled**: users download them from
-  Hugging Face with their own token under CC-BY-4.0 plus the gated-repo
-  terms. The worker runs in a locally-created `.venv_pocket`.
+- **Pocket TTS** (optional engine) — two runtime paths:
+  (1) **ONNX bundle** (`models/pocket_onnx/`, KevinAHM/pocket-tts-onnx,
+  CC-BY-4.0 weights + Apache-2.0 runtime code vendored in
+  `core/pocket_onnx_runtime.py`) — publicly compiled from kyutai/pocket-tts,
+  no token needed, redistributable under CC-BY-4.0 with attribution.
+  (2) **Torch worker** (`core/pocket_worker.py` in `.venv_pocket`) —
+  downloads gated kyutai weights with the user's own HF token (CC-BY-4.0
+  + gated terms). Bundled builtin voice embeddings ship with (1).
 
 ## Python dependencies
 

@@ -126,3 +126,11 @@ successor:
 - ZipVoice remains available in dev installs (legacy), but Pocket TTS is
   the recommended cloning engine going forward; the packaged build works
   with Pocket once its venv is installed on the target machine.
+- **Update (same day): ONNX path preferred.** The KevinAHM/pocket-tts-onnx
+  INT8 bundle (CC-BY-4.0, public, ~165 MB) runs in the **main venv** via
+  onnxruntime — no venv, no torch upgrade, no HF token for bundled voices.
+  Measured here: load 1.1 s, warm synth ~0.45× realtime on CPU, cloning
+  from WAV works. `_speak_pocket` now prefers the ONNX bundle
+  (`models/pocket_onnx/`, downloadable from the Pocket tab) and falls back
+  to the torch worker. This also removes the gated-download friction for
+  end users entirely.

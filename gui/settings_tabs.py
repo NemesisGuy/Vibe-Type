@@ -418,7 +418,14 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
     ttk.Entry(frame, textvariable=pocket_hf_token_var, show="*").grid(row=2, column=1, sticky="ew", padx=5)
     ttk.Label(frame, text="Weights are gated on Hugging Face (kyutai/pocket-tts): accept the terms, then paste a token with read access.").grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
-    env_status_var = tk.StringVar(window, value="Environment: ready (.venv_pocket)" if pocket_environment_ready() else "Environment: not installed")
+    from core.pocket_onnx_engine import pocket_onnx_available as _pocket_onnx_available
+    if _pocket_onnx_available():
+        _env_initial = "ONNX bundle: ready (no venv needed)"
+    elif pocket_environment_ready():
+        _env_initial = "Environment: ready (.venv_pocket)"
+    else:
+        _env_initial = "Environment: not installed"
+    env_status_var = tk.StringVar(window, value=_env_initial)
     ttk.Label(frame, textvariable=env_status_var).grid(row=4, column=0, sticky="w", padx=5, pady=2)
 
     def _install_env():
@@ -439,6 +446,30 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
 
     btn = ttk.Button(frame, text="Install Pocket TTS environment", command=_install_env)
     btn.grid(row=4, column=1, sticky="w", padx=5, pady=5)
+
+    def _download_onnx_bundle():
+        _dl_btn.configure(state="disabled", text="Downloading...")
+        def _progress(done, total):
+            def _show():
+                if total:
+                    env_status_var.set(f"Downloading ONNX bundle... {done // (1024*1024)} / {total // (1024*1024)} MB")
+            window.after(0, _show)
+        def _worker():
+            try:
+                from core.model_downloads import download_pocket_onnx_bundle
+                download_pocket_onnx_bundle(_progress, hf_token=pocket_hf_token_var.get().strip())
+                message = "ONNX bundle: ready (no venv needed)"
+            except Exception as e:
+                message = f"ONNX download failed: {e}"
+            def _done():
+                _dl_btn.configure(state="normal", text="Download ONNX bundle")
+                env_status_var.set(message)
+            window.after(0, _done)
+        threading.Thread(target=_worker, daemon=True).start()
+
+    ttk.Label(frame, text="ONNX bundle (~165 MB, no venv/token):").grid(row=5, column=0, sticky="w", padx=5, pady=2)
+    _dl_btn = ttk.Button(frame, text="Download ONNX bundle", command=_download_onnx_bundle)
+    _dl_btn.grid(row=5, column=1, sticky="w", padx=5)
 
     test_frame = ttk.LabelFrame(tab, text="Test Pocket TTS Voice", padding="10")
     test_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)

@@ -66,6 +66,53 @@ def download_reuse(progress_cb=None):
     return download_file(REUSE_URL, dest, progress_cb)
 
 
+POCKET_ONNX_FILES = [
+    "bundle.json", "tokenizer.model", "bos_before_voice.npy",
+    "flow_lm_main_int8.onnx", "flow_lm_flow_int8.onnx", "mimi_decoder_int8.onnx",
+    "mimi_encoder.onnx", "text_conditioner.onnx",
+]
+POCKET_ONNX_BASE = "https://huggingface.co/KevinAHM/pocket-tts-onnx/resolve/main/onnx/english_2026-04/"
+POCKET_BUILTIN_VOICES = ["alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma"]
+
+
+def download_pocket_onnx_bundle(progress_cb=None, hf_token=""):
+    """Download the INT8 English ONNX bundle + builtin voice embeddings.
+
+    Embeddings come from the gated kyutai/pocket-tts repo; with no token
+    they are skipped (clone-by-WAV still works, builtin voices then need
+    the hub fallback at runtime).
+    """
+    dest_dir = get_resource_path(os.path.join("models", "pocket_onnx", "english_2026-04"))
+    os.makedirs(os.path.join(dest_dir, "embeddings"), exist_ok=True)
+    for filename in POCKET_ONNX_FILES:
+        dest = os.path.join(dest_dir, filename)
+        if os.path.exists(dest) and os.path.getsize(dest) > 0:
+            continue
+        download_file(POCKET_ONNX_BASE + filename, dest, progress_cb)
+    for voice in POCKET_BUILTIN_VOICES:
+        dest = os.path.join(dest_dir, "embeddings", f"{voice}.safetensors")
+        if os.path.exists(dest):
+            continue
+        url = ("https://huggingface.co/kyutai/pocket-tts/resolve/main/"
+               f"languages/english_2026-04/embeddings/{voice}.safetensors")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "VibeType/1.0"})
+            if hf_token:
+                req.add_header("Authorization", f"Bearer {hf_token}")
+            tmp = dest + ".part"
+            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
+                while True:
+                    chunk = resp.read(1024 * 256)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+            os.replace(tmp, dest)
+        except Exception:
+            if os.path.exists(dest + ".part"):
+                os.remove(dest + ".part")
+    return dest_dir
+
+
 def download_speech_cpp(progress_cb=None):
     """Download speech.cpp Windows zip and extract runtime files into bin/speech_cpp/."""
     bin_dir = get_resource_path(os.path.join("bin", "speech_cpp"))

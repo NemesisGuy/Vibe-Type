@@ -217,16 +217,26 @@ def _speak_pocket(text: str, config: dict, device_index: int = None):
     if not pocket_config.get('enabled'):
         logger.error("Pocket TTS is disabled in the current configuration.")
         return
+    voice = _resolve_pocket_voice(pocket_config.get('voice', 'alba'))
+    hf_token = pocket_config.get('hf_token', '')
+    samples = None
+    sample_rate = 24000
+    # Preferred: in-process ONNX bundle (no venv / torch / token needed).
     try:
-        from core.pocket_engine import get_pocket_worker
-        worker = get_pocket_worker()
-        voice = _resolve_pocket_voice(pocket_config.get('voice', 'alba'))
-        samples, sample_rate = worker.synthesize(
-            text, voice, hf_token=pocket_config.get('hf_token', '')
-        )
+        from core import pocket_onnx_engine as _poe
+        if _poe.pocket_onnx_available():
+            samples, sample_rate = _poe.synthesize_with_bundle(text, voice, hf_token=hf_token)
     except Exception as exc:
-        logger.error("Pocket TTS failure: %s", exc)
-        return
+        logger.warning("Pocket ONNX synthesis failed (%s); falling back to worker.", exc)
+        samples = None
+    if samples is None:
+        try:
+            from core.pocket_engine import get_pocket_worker
+            worker = get_pocket_worker()
+            samples, sample_rate = worker.synthesize(text, voice, hf_token=hf_token)
+        except Exception as exc:
+            logger.error("Pocket TTS failure: %s", exc)
+            return
     if tts_interrupt_event.is_set():
         return
     _play_samples_float(samples, sample_rate, device_index=device_index, label="Pocket TTS")

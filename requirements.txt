@@ -142,3 +142,5 @@ waitress==2.1.2
 uvicorn==0.37.0
 starlette==0.48.0
 pytest>=8,<9
+
+sentencepiece==0.2.3
