@@ -44,6 +44,8 @@ for _piper_file in ('en_US-lessac-medium.onnx', 'en_US-lessac-medium.onnx.json',
 datas += _datas_if_exists('zipvoice_tts/samples', 'zipvoice_tts/samples')
 datas += _datas_if_exists('assets', 'assets')
 datas += _datas_if_exists('THIRD_PARTY_NOTICES.md', '.')
+# Pocket worker runs as a loose script in its own venv, so it must ship as a file.
+datas += _datas_if_exists('core/pocket_worker.py', 'core')
 # Package data files the frozen imports need at runtime (kokoro_onnx reads
 # config.json from its package dir at import/init time).
 for _pkg in ('kokoro_onnx', 'misaki', 'language_tags', 'espeakng_loader'):
