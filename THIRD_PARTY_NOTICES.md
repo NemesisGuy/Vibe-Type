@@ -24,6 +24,10 @@ This file ships with releases (see `LICENSE` files alongside the models in
   release plan in `docs/V1_RELEASE_PLAN.md`); only voices with permissive
   licenses may be bundled in a public release. Character/cloned voices
   downloaded locally by users are not distributed with VibeType.
+- **Pocket TTS** (optional engine, `core/pocket_worker.py`) — weights
+  (kyutai/pocket-tts) are **not bundled**: users download them from
+  Hugging Face with their own token under CC-BY-4.0 plus the gated-repo
+  terms. The worker runs in a locally-created `.venv_pocket`.
 
 ## Python dependencies
 

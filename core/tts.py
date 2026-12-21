@@ -165,7 +165,12 @@ def _speak_zipvoice(text: str, config: dict, device_index: int = None):
         logger.info("Speech request cancelled before playback.")
         return
 
-    playback = audio.astype(np.float32)
+    _play_samples_float(audio, sample_rate, device_index=device_index, label="ZipVoice")
+
+
+def _play_samples_float(samples, sample_rate, device_index=None, label="TTS"):
+    """Play float32 mono samples on the selected device with interrupt checks."""
+    playback = samples.astype(np.float32) if samples.dtype != np.float32 else samples
     stream_kwargs = {
         "samplerate": sample_rate,
         "channels": 1,
@@ -173,22 +178,58 @@ def _speak_zipvoice(text: str, config: dict, device_index: int = None):
     }
     if device_index is not None:
         stream_kwargs["device"] = device_index
-
     try:
         with sd.OutputStream(**stream_kwargs) as stream:
             chunk_samples = max(sample_rate // 4, 1)
             cursor = 0
             while cursor < playback.size:
                 if tts_interrupt_event.is_set():
-                    logger.info("ZipVoice playback interrupted.")
+                    logger.info(f"{label} playback interrupted.")
                     break
                 end = min(cursor + chunk_samples, playback.size)
                 stream.write(playback[cursor:end])
                 cursor = end
     except Exception as exc:
-        logger.warning("ZipVoice playback via sounddevice failed: %s. Falling back to buffered audio.", exc)
+        logger.warning(f"{label} playback via sounddevice failed: {exc}. Falling back to buffered audio.")
         pcm16 = (np.clip(playback, -1.0, 1.0) * np.iinfo(np.int16).max).astype(np.int16)
         _play_audio(pcm16.tobytes(), sample_rate, 2)
+
+
+def _resolve_pocket_voice(voice):
+    """Map a configured Pocket voice to a builtin name or an embedding/audio file path."""
+    if not voice:
+        return "alba"
+    candidates = [
+        voice,
+        get_resource_path(os.path.join("models", "pocket_voices", voice)),
+        get_resource_path(os.path.join("models", "pocket_voices", voice + ".safetensors")),
+        get_resource_path(os.path.join("models", "pocket_voices", voice + ".wav")),
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return voice
+
+
+def _speak_pocket(text: str, config: dict, device_index: int = None):
+    """Speak via the persistent Pocket TTS worker (.venv_pocket subprocess)."""
+    pocket_config = config.get('tts_providers', {}).get('Pocket TTS', {})
+    if not pocket_config.get('enabled'):
+        logger.error("Pocket TTS is disabled in the current configuration.")
+        return
+    try:
+        from core.pocket_engine import get_pocket_worker
+        worker = get_pocket_worker()
+        voice = _resolve_pocket_voice(pocket_config.get('voice', 'alba'))
+        samples, sample_rate = worker.synthesize(
+            text, voice, hf_token=pocket_config.get('hf_token', '')
+        )
+    except Exception as exc:
+        logger.error("Pocket TTS failure: %s", exc)
+        return
+    if tts_interrupt_event.is_set():
+        return
+    _play_samples_float(samples, sample_rate, device_index=device_index, label="Pocket TTS")
 
 
 def _spawn_test_task(body, on_done=None):
@@ -205,6 +246,17 @@ def _spawn_test_task(body, on_done=None):
                     except Exception:
                         pass
     threading.Thread(target=runner, daemon=True).start()
+
+def test_pocket_voice(text: str, pocket_config: dict, device_index: int = None, on_done=None):
+    """Test Pocket TTS settings (worker subprocess in .venv_pocket)."""
+    def task():
+        config = load_config()
+        config.setdefault('tts_providers', {}).setdefault('Pocket TTS', {}).update(pocket_config)
+        config['tts_providers']['Pocket TTS']['enabled'] = True
+        _speak_pocket(text, config, device_index=device_index)
+
+    _spawn_test_task(task, on_done)
+
 
 def test_zipvoice_voice(text: str, zipvoice_config: dict, device_index: int = None, on_done=None):
     """Test the current ZipVoice settings using a temporary session."""
@@ -763,7 +815,8 @@ def _tts_worker():
                     'OpenAI': _speak_openai,
                     'Kokoro TTS': _speak_kokoro,
                     'Piper TTS': _speak_piper,
-                    'ZipVoice TTS': _speak_zipvoice
+                    'ZipVoice TTS': _speak_zipvoice,
+                    'Pocket TTS': _speak_pocket
                 }
 
                 speak_function = engine_map.get(provider)

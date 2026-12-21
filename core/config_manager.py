@@ -15,6 +15,7 @@ SENSITIVE_FIELDS = {
     ('tts_providers', 'OpenAI', 'api_key'),
     ('ai_providers', 'Cohere', 'api_key'),
     ('api', 'token'),
+    ('tts_providers', 'Pocket TTS', 'hf_token'),
 }
 
 def _traverse_and_apply(config, func):
@@ -126,7 +127,8 @@ def load_config():
                 "max_total_seconds": 25.0,
                 "num_thread": 6,
                 "onnx_int8": False
-            }
+            },
+            "Pocket TTS": {"enabled": False, "voice": "alba", "hf_token": "", "language": "en"}
         },
 
         # Prompt texts live under ai_providers.Ollama.prompts (edited in

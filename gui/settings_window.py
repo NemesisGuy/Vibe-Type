@@ -14,7 +14,7 @@ from core.config_manager import load_config, save_config, get_default_input_devi
 from core.audio_capture import get_input_devices, test_input_device, get_input_device_details
 from gui.mic_level import MicLevelMeter
 from gui.settings_helpers import add_linked_entry as _add_linked_entry
-from gui.settings_tabs import build_api_tab, build_mcp_tab, build_hardware_tab
+from gui.settings_tabs import build_api_tab, build_mcp_tab, build_hardware_tab, build_pocket_tab
 from core.app_state import (
     register_mcp_log_callback,
     start_mcp,
@@ -254,6 +254,10 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         zipvoice_speed_value = 1.0
 
     zipvoice_enabled_var = tk.BooleanVar(window, value=zipvoice_config.get('enabled', False))
+    _pocket_cfg_init = config.get('tts_providers', {}).get('Pocket TTS', {})
+    pocket_enabled_var = tk.BooleanVar(window, value=_pocket_cfg_init.get('enabled', False))
+    pocket_voice_var = tk.StringVar(window, value=_pocket_cfg_init.get('voice', 'alba'))
+    pocket_hf_token_var = tk.StringVar(window, value=_pocket_cfg_init.get('hf_token', ''))
     zipvoice_sample_var = tk.StringVar(window, value=default_zipvoice_sample)
     zipvoice_sample_display_var = tk.StringVar(
         window,
@@ -311,6 +315,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         'Kokoro TTS': kokoro_enabled_var,
         'Piper TTS': piper_enabled_var,
         'ZipVoice TTS': zipvoice_enabled_var,
+        'Pocket TTS': pocket_enabled_var,
     }
     _tts_switching = [False]
 
@@ -371,7 +376,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     notebook.pack(expand=True, fill="both")
 
     # --- Tabs ---
-    tabs = {name: ttk.Frame(notebook, padding="10") for name in ["General", "Hotkeys", "AI", "Audio I/O", "Windows SAPI", "OpenAI TTS", "Kokoro TTS", "Piper TTS", "ZipVoice TTS", "Hardware", "Models", "Security & Privacy", "Analytics", "API", "MCP", "About"]}
+    tabs = {name: ttk.Frame(notebook, padding="10") for name in ["General", "Hotkeys", "AI", "Audio I/O", "Windows SAPI", "OpenAI TTS", "Kokoro TTS", "Piper TTS", "ZipVoice TTS", "Pocket TTS", "Hardware", "Models", "Security & Privacy", "Analytics", "API", "MCP", "About"]}
     for name, tab_frame in tabs.items():
         notebook.add(tab_frame, text=name)
 
@@ -1135,6 +1140,15 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
 
     update_zipvoice_preview()
 
+    # --- Pocket TTS Tab (built in gui/settings_tabs.py) ---
+    build_pocket_tab(
+        tabs["Pocket TTS"], window,
+        pocket_enabled_var=pocket_enabled_var,
+        pocket_voice_var=pocket_voice_var,
+        pocket_hf_token_var=pocket_hf_token_var,
+        get_selected_device_index=get_selected_device_index,
+    )
+
     # --- Hardware Tab (built in gui/settings_tabs.py) ---
     build_hardware_tab(
         tabs["Hardware"], window,
@@ -1290,7 +1304,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     tts_provider_frame.grid(row=2, column=0, columnspan=2, sticky="ew", pady=5)
     tts_provider_frame.columnconfigure(1, weight=1)
     ttk.Label(tts_provider_frame, text="Active TTS Provider:").grid(row=0, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(tts_provider_frame, active_tts_provider_var, active_tts_provider_var.get(), "Windows SAPI", "OpenAI", "Kokoro TTS", "Piper TTS", "ZipVoice TTS").grid(row=0, column=1, sticky="ew", padx=5)
+    ttk.OptionMenu(tts_provider_frame, active_tts_provider_var, active_tts_provider_var.get(), "Windows SAPI", "OpenAI", "Kokoro TTS", "Piper TTS", "ZipVoice TTS", "Pocket TTS").grid(row=0, column=1, sticky="ew", padx=5)
 
     tts_behavior_frame = ttk.LabelFrame(audio_io_frame, text="TTS Behavior", padding="10")
     tts_behavior_frame.grid(row=3, column=0, columnspan=2, sticky="ew", pady=5)
@@ -1468,6 +1482,10 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         zipvoice_config_save['model_name'] = zipvoice_model_var.get()
         zipvoice_config_save['backend'] = (zipvoice_backend_var.get() or 'torch').lower()
         zipvoice_config_save['speed'] = float(zipvoice_speed_var.get())
+        _pocket_save = config.setdefault('tts_providers', {}).setdefault('Pocket TTS', {})
+        _pocket_save['enabled'] = pocket_enabled_var.get()
+        _pocket_save['voice'] = pocket_voice_var.get()
+        _pocket_save['hf_token'] = pocket_hf_token_var.get().strip()
 
         hardware_config_save = config.setdefault('hardware', {})
         hardware_config_save['kokoro_execution_provider'] = kokoro_execution_provider_var.get()

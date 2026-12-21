@@ -387,3 +387,80 @@ def build_hardware_tab(tab, window, *, kokoro_execution_provider_var, piper_exec
     ttk.Label(hardware_frame, textvariable=_dl_status_var).grid(row=14, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
 
+def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocket_hf_token_var,
+                     get_selected_device_index):
+    """Pocket TTS tab: Kyutai PocketTTS voice cloning in its own .venv_pocket worker."""
+    from core.tts import test_pocket_voice
+    from core.pocket_engine import ensure_pocket_environment, pocket_environment_ready
+
+    frame = ttk.LabelFrame(tab, text="Pocket TTS Settings (CPU voice cloning)", padding="10")
+    frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
+    frame.columnconfigure(1, weight=1)
+    ttk.Checkbutton(frame, text="Use as active TTS engine", variable=pocket_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
+
+    # Voice choices: builtins + custom embeddings/prompts in models/pocket_voices/
+    _builtin_voices = ["alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma"]
+    _custom_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "pocket_voices")
+    _custom_voices = []
+    try:
+        for _fn in sorted(os.listdir(_custom_dir)):
+            if _fn.endswith((".safetensors", ".wav")):
+                _custom_voices.append(os.path.splitext(_fn)[0])
+    except OSError:
+        pass
+    _voice_options = _builtin_voices + [v for v in _custom_voices if v not in _builtin_voices]
+    if pocket_voice_var.get() not in _voice_options:
+        _voice_options = ([pocket_voice_var.get()] if pocket_voice_var.get() else []) + _voice_options
+    ttk.Label(frame, text="Voice:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
+    ttk.OptionMenu(frame, pocket_voice_var, pocket_voice_var.get() or "alba", *_voice_options).grid(row=1, column=1, sticky="ew", padx=5)
+
+    ttk.Label(frame, text="HF Token (gated weights):").grid(row=2, column=0, sticky="w", padx=5, pady=2)
+    ttk.Entry(frame, textvariable=pocket_hf_token_var, show="*").grid(row=2, column=1, sticky="ew", padx=5)
+    ttk.Label(frame, text="Weights are gated on Hugging Face (kyutai/pocket-tts): accept the terms, then paste a token with read access.").grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+
+    env_status_var = tk.StringVar(window, value="Environment: ready (.venv_pocket)" if pocket_environment_ready() else "Environment: not installed")
+    ttk.Label(frame, textvariable=env_status_var).grid(row=4, column=0, sticky="w", padx=5, pady=2)
+
+    def _install_env():
+        btn.configure(state="disabled", text="Installing...")
+        def _progress(message):
+            window.after(0, lambda m=message: env_status_var.set(m))
+        def _worker():
+            try:
+                ensure_pocket_environment(progress_cb=_progress)
+                message = "Environment: ready (.venv_pocket)"
+            except Exception as e:
+                message = f"Install failed: {e}"
+            def _done():
+                btn.configure(state="normal", text="Install Pocket TTS environment")
+                env_status_var.set(message)
+            window.after(0, _done)
+        threading.Thread(target=_worker, daemon=True).start()
+
+    btn = ttk.Button(frame, text="Install Pocket TTS environment", command=_install_env)
+    btn.grid(row=4, column=1, sticky="w", padx=5, pady=5)
+
+    test_frame = ttk.LabelFrame(tab, text="Test Pocket TTS Voice", padding="10")
+    test_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
+    test_frame.columnconfigure(0, weight=1)
+    pocket_test_text_var = tk.StringVar(window, value="This is a Pocket TTS voice cloning test.")
+    ttk.Entry(test_frame, textvariable=pocket_test_text_var).grid(row=0, column=0, sticky="ew", padx=5, pady=5)
+
+    def _run_pocket_test():
+        orig_text = pocket_test_button.cget("text")
+        pocket_test_button.configure(state="disabled", text="Testing...")
+        def _restore():
+            window.after(0, lambda: pocket_test_button.configure(state="normal", text=orig_text))
+        test_pocket_voice(
+            pocket_test_text_var.get(),
+            {'voice': pocket_voice_var.get(), 'hf_token': pocket_hf_token_var.get().strip()},
+            device_index=get_selected_device_index(),
+            on_done=_restore,
+        )
+
+    pocket_test_button = ttk.Button(test_frame, text="Test Voice", command=_run_pocket_test)
+    pocket_test_button.grid(row=0, column=1, padx=5, pady=5)
+    ttk.Label(test_frame, text="Note: first synth loads the model in the worker (may take ~30 s). Custom cloned voices: place .safetensors/.wav in models\\pocket_voices\\").grid(
+        row=1, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+
+

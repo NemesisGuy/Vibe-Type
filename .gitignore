@@ -193,6 +193,7 @@ __pycache__/
 # Virtual env
 .venv311/
 .venv_zipvoice/
+.venv_pocket/
 
 # Scratch/temp files (never track)
 tmp_*

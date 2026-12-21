@@ -89,8 +89,9 @@ artifact; publish only fresh builds from the spec keep-set.
 
 ## 5. Suggested publish sequence
 
-1. Land the model manager (download buttons + missing-model states already
-   partly in place) — this is the long pole; everything else is ready.
+1. ~~Land the model manager~~ — done 2026-12-21: Hardware-tab download buttons
+   (Whisper/Silero/Parakeet/RE-USE+speech.cpp) with progress; remaining polish is
+   SHA-256 verification against publisher hashes.
 2. Rebuild packaged candidate **without** bundled models (code + binaries
    only, ~4–5 GB without torch experiments) and smoke it cold (empty
    `models\`): app must start, show download prompts, and dictate after
@@ -101,3 +102,27 @@ artifact; publish only fresh builds from the spec keep-set.
 5. Known accepted risks for beta: intermittent Kokoro native crash
    (known-bugs §15, faulthandler armed), ZipVoice packaged limitation,
    unsigned binary warnings.
+
+## 6. Pocket TTS replaces ZipVoice as the cloning path (2026-12-21)
+
+ZipVoice needed its own venv solely because its stack pins numpy<2 (plus
+lhotse etc.) — a 5.6 GB side environment that cannot ship in the packaged
+build. **Pocket TTS** (Kyutai, `pocket-tts` on PyPI) was evaluated as the
+successor:
+
+- Runs on **numpy 2.x + torch** (still torch-based — latest pip resolution
+  pulls torch 2.16, so it stays out of the main venv; instead it runs as a
+  **persistent worker subprocess** in `.venv_pocket`, created from the
+  Pocket TTS tab's Install button).
+- Live spike (this machine): cold synth 16.6 s for 5.3 s audio (incl.
+  gated-weight download), warm synth **1.8 s for 3.2 s audio** on CPU —
+  far faster than ZipVoice's per-call cold subprocess (~20 s+).
+- Weights are **HF-gated** (`kyutai/pocket-tts`, CC-BY-4.0 + gated terms):
+  users download them with their own HF token (Settings → Pocket TTS →
+  HF Token, encrypted at rest). Weights are **not bundled** in releases.
+- Voice cloning: builtin voices plus user embeddings/prompts placed in
+  `models\pocket_voices\` (.safetensors) or .wav prompts — same local-only
+  distribution rule as Piper character voices.
+- ZipVoice remains available in dev installs (legacy), but Pocket TTS is
+  the recommended cloning engine going forward; the packaged build works
+  with Pocket once its venv is installed on the target machine.
