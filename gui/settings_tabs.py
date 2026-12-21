@@ -6,6 +6,8 @@ Each builder creates its tab content from the parent frame, tk variables
 handler needs. Builders keep the original 4-space body indentation.
 """
 import os
+import json
+import threading
 from types import SimpleNamespace
 import tkinter as tk
 from tkinter import ttk, messagebox

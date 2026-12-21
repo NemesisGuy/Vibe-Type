@@ -47,6 +47,17 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     config = load_config()
     window = tk.Toplevel(parent)
     window.title("VibeType Settings")
+    # Fit the window to the screen so the Save/Cancel bar can never land
+    # off-screen on smaller displays (content-requested height can exceed it).
+    try:
+        _sw = window.winfo_screenwidth()
+        _sh = window.winfo_screenheight()
+        _w = min(1280, max(900, _sw - 80))
+        _h = min(860, max(620, _sh - 100))
+        window.geometry(f"{_w}x{_h}")
+        window.minsize(900, 600)
+    except Exception:
+        pass
     window.grab_set()
 
     # --- Style and Theme Setup (sv_ttk modern theme, legacy fallback) ---
@@ -604,6 +615,14 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     window.bind("<Destroy>", on_destroy)
     update_performance_labels()
 
+    def _busy_button(btn):
+        """Disable a Test button with Testing... label; return a restore callback."""
+        orig_text = btn.cget("text")
+        btn.configure(state="disabled", text="Testing...")
+        def restore():
+            window.after(0, lambda: btn.configure(state="normal", text=orig_text))
+        return restore
+
     # --- SAPI Tab ---
     sapi_frame = ttk.LabelFrame(tabs["Windows SAPI"], text="Windows SAPI Settings", padding="10")
     sapi_frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
@@ -629,9 +648,11 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         if voice_index is None:
             messagebox.showwarning("No SAPI Voice Selected", "Please select a SAPI voice first.", parent=window)
             return
-        test_sapi_voice(sapi_test_text_var.get(), voice_index, int(sapi_rate_var.get()), int(sapi_volume_var.get()))
+        test_sapi_voice(sapi_test_text_var.get(), voice_index, int(sapi_rate_var.get()), int(sapi_volume_var.get()),
+                        on_done=_busy_button(sapi_test_button))
 
-    ttk.Button(sapi_test_frame, text="Test Voice", command=run_sapi_test).grid(row=0, column=1, padx=5, pady=5)
+    sapi_test_button = ttk.Button(sapi_test_frame, text="Test Voice", command=run_sapi_test)
+    sapi_test_button.grid(row=0, column=1, padx=5, pady=5)
 
     _sapi_lazy_loaded = [False]
     def _lazy_sapi_init(*_args):
@@ -679,9 +700,11 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         if not openai_api_key_var.get().strip():
             messagebox.showwarning("No OpenAI API Key", "Enter an OpenAI API key first (saved keys are encrypted in config).", parent=window)
             return
-        test_openai_voice(openai_test_text_var.get(), openai_voice_var.get(), openai_api_key_var.get(), openai_speed_var.get(), device_index=get_selected_device_index(), model=openai_config.get('model', 'tts-1'))
+        test_openai_voice(openai_test_text_var.get(), openai_voice_var.get(), openai_api_key_var.get(), openai_speed_var.get(), device_index=get_selected_device_index(), model=openai_config.get('model', 'tts-1'),
+                          on_done=_busy_button(openai_test_button))
 
-    ttk.Button(openai_test_frame, text="Test Voice", command=run_openai_test).grid(row=0, column=1, padx=5, pady=5)
+    openai_test_button = ttk.Button(openai_test_frame, text="Test Voice", command=run_openai_test)
+    openai_test_button.grid(row=0, column=1, padx=5, pady=5)
 
     # --- Kokoro TTS Tab ---
     kokoro_main_frame = ttk.LabelFrame(tabs["Kokoro TTS"], text="Kokoro TTS Settings", padding="10")
@@ -842,7 +865,8 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         test_kokoro_voice(
             kokoro_test_text_var.get(),
             kokoro_config=test_config,
-            device_index=get_selected_device_index()
+            device_index=get_selected_device_index(),
+            on_done=_busy_button(kokoro_test_button)
         )
 
     kokoro_test_frame = ttk.LabelFrame(tabs["Kokoro TTS"], text="Test Kokoro Voice", padding="10")
@@ -850,7 +874,8 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     kokoro_test_frame.columnconfigure(0, weight=1)
     kokoro_test_text_var = tk.StringVar(window, value="中国人民不信邪也不怕邪")
     ttk.Entry(kokoro_test_frame, textvariable=kokoro_test_text_var).grid(row=0, column=0, sticky="ew", padx=5, pady=5)
-    ttk.Button(kokoro_test_frame, text="Test Voice", command=run_kokoro_test).grid(row=0, column=1, padx=5, pady=5)
+    kokoro_test_button = ttk.Button(kokoro_test_frame, text="Test Voice", command=run_kokoro_test)
+    kokoro_test_button.grid(row=0, column=1, padx=5, pady=5)
 
     kokoro_actions_frame = ttk.LabelFrame(tabs["Kokoro TTS"], text="Actions", padding="10")
     kokoro_actions_frame.grid(row=7, column=0, columnspan=2, sticky="ew", pady=5)
@@ -950,9 +975,11 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
             model_file=model,
             voice_name=voice,
             length_scale=piper_length_scale_var.get(),
-            device_index=get_selected_device_index()
+            device_index=get_selected_device_index(),
+            on_done=_busy_button(piper_test_button)
         )
-    ttk.Button(piper_test_frame, text="Test Voice", command=run_piper_test).grid(row=0, column=1, padx=5, pady=5)
+    piper_test_button = ttk.Button(piper_test_frame, text="Test Voice", command=run_piper_test)
+    piper_test_button.grid(row=0, column=1, padx=5, pady=5)
 
     # --- ZipVoice TTS Tab ---
     zipvoice_main_frame = ttk.LabelFrame(tabs["ZipVoice TTS"], text="ZipVoice Voice Cloning", padding="10")
@@ -1043,7 +1070,8 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
             'backend': zipvoice_backend_var.get(),
             'speed': zipvoice_speed_var.get(),
         })
-        test_zipvoice_voice(zipvoice_test_text_var.get(), test_settings, device_index=get_selected_device_index())
+        test_zipvoice_voice(zipvoice_test_text_var.get(), test_settings, device_index=get_selected_device_index(),
+                            on_done=_busy_button(zipvoice_test_button))
 
     zipvoice_test_button = ttk.Button(
         zipvoice_test_frame,
@@ -1491,7 +1519,10 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
             )
 
     button_frame = ttk.Frame(main_frame)
-    button_frame.pack(side="bottom", fill="x", padx=10, pady=10, anchor="se")
+    # Pack BEFORE the notebook in the pack order: the notebook is packed
+    # expand=True first, which used to starve this bottom bar to 1px when
+    # tab content requested more height than the window (Save/Cancel lost).
+    button_frame.pack(side="bottom", fill="x", padx=10, pady=10, anchor="se", before=notebook)
     ttk.Button(button_frame, text="Save", command=on_save).pack(side=tk.RIGHT, padx=5)
     # Deferred lookup so Cancel goes through the _cleanup_and_destroy override
     # installed below (binding window.destroy here would capture the original

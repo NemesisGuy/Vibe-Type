@@ -191,7 +191,22 @@ def _speak_zipvoice(text: str, config: dict, device_index: int = None):
         _play_audio(pcm16.tobytes(), sample_rate, 2)
 
 
-def test_zipvoice_voice(text: str, zipvoice_config: dict, device_index: int = None):
+def _spawn_test_task(body, on_done=None):
+    """Run a Settings test task under the playback lock (serializes with queued
+    speech so tests cannot overlap normal TTS) and fire on_done afterwards."""
+    def runner():
+        with tts_playback_lock:
+            try:
+                body()
+            finally:
+                if on_done:
+                    try:
+                        on_done()
+                    except Exception:
+                        pass
+    threading.Thread(target=runner, daemon=True).start()
+
+def test_zipvoice_voice(text: str, zipvoice_config: dict, device_index: int = None, on_done=None):
     """Test the current ZipVoice settings using a temporary session."""
 
     def task():
@@ -200,7 +215,7 @@ def test_zipvoice_voice(text: str, zipvoice_config: dict, device_index: int = No
         config['tts_providers']['ZipVoice TTS']['enabled'] = True
         _speak_zipvoice(text, config, device_index=device_index)
 
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
 def _sapi_worker():
     """A dedicated worker for caching SAPI voices."""
@@ -340,7 +355,7 @@ def trigger_kokoro_model_download():
             logger.info("Kokoro TTS model download finished.")
         else:
             logger.warning("Kokoro TTS instance not available. Download failed.")
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
 def trigger_kokoro_benchmark():
     """Triggers a Kokoro TTS benchmark run."""
@@ -348,7 +363,7 @@ def trigger_kokoro_benchmark():
         _initialize_kokoro_tts()
         if kokoro_tts_instance:
             kokoro_tts_instance.run_benchmark()
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
 def open_benchmark_folder():
     """Opens the benchmark folder in the system's file explorer."""
@@ -408,7 +423,7 @@ def _get_kokoro_voice_or_embedding_from_config(kokoro_config):
 
     return voice_or_embedding
 
-def test_sapi_voice(text: str, voice_index: int, rate: int, volume: int):
+def test_sapi_voice(text: str, voice_index: int, rate: int, volume: int, on_done=None):
     def task():
         if voice_index is None:
             logger.error("No SAPI voice selected for testing.")
@@ -430,7 +445,7 @@ def test_sapi_voice(text: str, voice_index: int, rate: int, volume: int):
             logger.error(f"An unexpected error occurred during SAPI voice test: {e}")
         finally:
             pythoncom.CoUninitialize()
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
 def _play_openai_wav(data_bytes: bytes, device_index: int = None):
     """Play OpenAI WAV bytes through the selected output device."""
@@ -449,7 +464,7 @@ def _play_openai_wav(data_bytes: bytes, device_index: int = None):
     sd.wait()
 
 
-def test_openai_voice(text: str, voice: str, api_key: str, speed: float, device_index: int = None, model: str = "tts-1"):
+def test_openai_voice(text: str, voice: str, api_key: str, speed: float, device_index: int = None, model: str = "tts-1", on_done=None):
     """A dedicated function to test a specific OpenAI voice."""
     def task():
         if not api_key:
@@ -469,9 +484,9 @@ def test_openai_voice(text: str, voice: str, api_key: str, speed: float, device_
             _play_openai_wav(response.content, device_index=device_index)
         except Exception as e:
             logger.error(f"An unexpected error occurred during OpenAI voice test: {e}")
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
-def test_kokoro_voice(text: str, kokoro_config: dict, device_index: int = None):
+def test_kokoro_voice(text: str, kokoro_config: dict, device_index: int = None, on_done=None):
     """A dedicated function to test a specific Kokoro voice or blend on a specific device."""
     def task():
         logger.info("--- EXECUTING LATEST test_kokoro_voice FUNCTION (v2) ---")
@@ -501,9 +516,9 @@ def test_kokoro_voice(text: str, kokoro_config: dict, device_index: int = None):
         except Exception as e:
             logger.error(f"An unexpected error occurred during Kokoro voice test: {e}")
 
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
-def test_piper_voice(text: str, model_file: str, voice_name: str = None, length_scale: float = 1.0, device_index: int = None):
+def test_piper_voice(text: str, model_file: str, voice_name: str = None, length_scale: float = 1.0, device_index: int = None, on_done=None):
     """A dedicated function to test a specific Piper voice on a specific device."""
     def task():
         logger.info(f"Testing Piper model '{model_file}' with voice '{voice_name}' on device {device_index}...")
@@ -527,7 +542,7 @@ def test_piper_voice(text: str, model_file: str, voice_name: str = None, length_
 
         except Exception as e:
             logger.error(f"An unexpected error occurred during Piper voice test: {e}")
-    threading.Thread(target=task, daemon=True).start()
+    _spawn_test_task(task, on_done)
 
 def _speak_sapi(text: str, config: dict, device_index: int = None):
     try:
