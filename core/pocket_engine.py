@@ -95,16 +95,22 @@ class PocketWorker:
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         ready_line = self._proc.stdout.readline()
         if not ready_line:
-            raise RuntimeError("Pocket worker exited during startup (see log)")
+            tail = " | ".join(list(getattr(self, "_stderr_tail", []))[-3:])
+            raise RuntimeError(f"Pocket worker exited during startup. Last worker output: {tail[:400]}")
         ready = json.loads(ready_line)
         if not ready.get("ready"):
             raise RuntimeError(f"Pocket worker did not become ready: {ready_line.strip()[:300]}")
         self.sample_rate = int(ready.get("sample_rate", 24000))
 
     def _drain_stderr(self):
+        # Keep the last lines so startup/synth failures are diagnosable
+        # instead of vanishing into a drained pipe (this hid the gated-
+        # download 401 that made the Pocket test button appear dead).
+        from collections import deque
+        self._stderr_tail = deque(maxlen=20)
         try:
             for _line in self._proc.stderr:
-                pass
+                self._stderr_tail.append(_line.rstrip())
         except Exception:
             pass
 
