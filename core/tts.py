@@ -234,6 +234,88 @@ def _resolve_pocket_voice(voice):
     return voice
 
 
+def _speak_pocket_grouped(text, voice, hf_token, device_index, t0):
+    """Progressive sentence-grouped playback (streaming toggle OFF).
+
+    A producer thread batch-synthesizes sentence groups (1, then 2, then 3
+    sentences) into a bounded queue while this thread plays them back, so
+    synthesis runs ahead of playback and audio is gapless — unlike frame
+    streaming, whose bursty chunk arrivals can underrun and glitch.
+    Returns True if playback was handled (played or interrupted mid-way),
+    False if synthesis failed before the first audio (caller falls back).
+    """
+    from core import pocket_onnx_engine as _poe
+
+    result_queue = queue.Queue(maxsize=4)
+    sentinel = object()
+    error_box = {}
+
+    def _put(item):
+        while not tts_interrupt_event.is_set():
+            try:
+                result_queue.put(item, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _producer():
+        try:
+            for samples, sr in _poe.synthesize_sentence_groups(text, voice, hf_token=hf_token):
+                if tts_interrupt_event.is_set():
+                    break
+                if not _put((samples, sr)):
+                    break
+        except Exception as exc:  # noqa: BLE001
+            error_box["error"] = exc
+        finally:
+            try:
+                result_queue.put(sentinel, timeout=2)
+            except queue.Full:
+                pass
+
+    producer_thread = threading.Thread(target=_producer, daemon=True, name="pocket-grouped-producer")
+    producer_thread.start()
+    try:
+        first = result_queue.get()
+    except Exception:
+        return False
+    if first is sentinel:
+        if "error" in error_box:
+            logger.warning("Pocket grouped synthesis failed (%s); falling back.", error_box["error"])
+        return False
+    samples, sr = first
+    age = _consume_dictation_stop_age()
+    since = f" ({age:.2f}s since dictation stop)" if age is not None else ""
+    logger.info(f"Pocket ONNX first audio in {time.perf_counter() - t0:.2f}s{since} [sentence-grouped]")
+    played_samples = len(samples)
+    interrupted = False
+    with sd.OutputStream(samplerate=sr, channels=1, dtype='float32', device=device_index) as stream:
+        stream.write(samples.astype(np.float32))
+        while True:
+            if tts_interrupt_event.is_set():
+                logger.info("Pocket TTS playback interrupted.")
+                interrupted = True
+                break
+            try:
+                item = result_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if item is sentinel:
+                break
+            chunk_samples, _chunk_sr = item
+            stream.write(chunk_samples.astype(np.float32))
+            played_samples += len(chunk_samples)
+    producer_thread.join(timeout=3)
+    if "error" in error_box and not interrupted:
+        logger.warning("Pocket grouped synthesis error after playback start: %s", error_box["error"])
+    logger.info(
+        f"Pocket ONNX streamed {played_samples / float(sr):.1f}s audio "
+        f"in {time.perf_counter() - t0:.2f}s [sentence-grouped]"
+    )
+    return True
+
+
 def _speak_pocket(text: str, config: dict, device_index: int = None):
     """Speak via Pocket TTS: ONNX bundle streamed (preferred), torch worker fallback."""
     pocket_config = config.get('tts_providers', {}).get('Pocket TTS', {})
@@ -243,6 +325,15 @@ def _speak_pocket(text: str, config: dict, device_index: int = None):
     voice = _resolve_pocket_voice(pocket_config.get('voice', 'alba'))
     hf_token = pocket_config.get('hf_token', '')
     _t0 = time.perf_counter()
+    # Streaming toggle OFF: progressive sentence-grouped playback (gapless,
+    # producer thread synthesizes ahead). Falls back through on early failure.
+    if not pocket_config.get('streaming', True):
+        try:
+            from core import pocket_onnx_engine as _poe_check
+            if _poe_check.pocket_onnx_available() and _speak_pocket_grouped(text, voice, hf_token, device_index, _t0):
+                return
+        except Exception as exc:
+            logger.warning("Pocket grouped playback failed (%s); falling back.", exc)
     # Preferred: in-process ONNX bundle, streamed chunk-by-chunk so first
     # audio plays in well under a second (warm) instead of waiting for the
     # full synthesis (measured 4.6s+ for a 9s utterance, ~12s cold).

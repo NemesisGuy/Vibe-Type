@@ -98,6 +98,21 @@ class TestPocketOnnxEngine(unittest.TestCase):
         self.assertTrue(poe._synth_lock.acquire(blocking=False))
         poe._synth_lock.release()
 
+    def test_split_sentences(self):
+        self.assertEqual(poe.split_sentences("One. Two?  Three!\nFour"),
+                         ["One.", "Two?", "Three!", "Four"])
+        self.assertEqual(poe.split_sentences(""), [])
+        self.assertEqual(poe.split_sentences(None), [])
+
+    def test_sentence_groups_grow_1_2_3(self):
+        fake = FakeRuntime()
+        with patch.object(poe, "_get_runtime", return_value=fake):
+            groups = list(poe.synthesize_sentence_groups("S1. S2. S3. S4. S5. S6. S7.", "alba"))
+        self.assertEqual([c[0] for c in fake.calls],
+                         ["S1.", "S2. S3.", "S4. S5. S6.", "S7."])
+        self.assertEqual(len(groups), 4)
+        self.assertTrue(all(sr == 24000 for _, sr in groups))
+
     def test_prepare_async_loads_runtime_once(self):
         with patch("core.pocket_onnx_runtime.PocketTTSOnnx", FakeRuntime):
             thread = poe.prepare_pocket_onnx_async()
@@ -236,6 +251,40 @@ class TestSpeakPocketPreference(unittest.TestCase):
              patch("core.pocket_engine.get_pocket_worker", return_value=fake_worker), \
              patch.object(tts, "_play_samples_float", side_effect=lambda s, sr, device_index=None, label="": played.update(device=device_index)):
             tts._speak_pocket("hello", self._config(), device_index=9)
+        fake_worker.synthesize.assert_called_once()
+        self.assertEqual(played["device"], 9)
+
+    def _config_grouped(self):
+        return {"tts_providers": {"Pocket TTS": {"enabled": True, "voice": "alba", "hf_token": "", "streaming": False}}}
+
+    def test_grouped_mode_plays_without_streaming(self):
+        FakeOutputStream.instances = []
+
+        def fake_groups(text, voice, hf_token=""):
+            yield np.zeros(1200, dtype=np.float32), 24000
+            yield np.zeros(2400, dtype=np.float32), 24000
+
+        with patch("core.pocket_onnx_engine.pocket_onnx_available", return_value=True), \
+             patch("core.pocket_onnx_engine.synthesize_stream", side_effect=AssertionError("stream must not be used")), \
+             patch("core.pocket_onnx_engine.synthesize_sentence_groups", side_effect=fake_groups), \
+             patch.object(tts, "sd") as mock_sd:
+            mock_sd.OutputStream = FakeOutputStream
+            tts._speak_pocket("hello world. second sentence here.", self._config_grouped(), device_index=9)
+        self.assertEqual(len(FakeOutputStream.instances), 1)
+        stream = FakeOutputStream.instances[0]
+        self.assertEqual(stream.device, 9)
+        self.assertEqual(sum(len(w) for w in stream.writes), 3600)
+
+    def test_grouped_failure_before_audio_falls_back(self):
+        played = {}
+        fake_worker = unittest.mock.MagicMock()
+        fake_worker.synthesize.return_value = (np.zeros(1200, dtype=np.float32), 24000)
+        with patch("core.pocket_onnx_engine.pocket_onnx_available", return_value=True), \
+             patch("core.pocket_onnx_engine.synthesize_sentence_groups", side_effect=RuntimeError("group boom")), \
+             patch("core.pocket_onnx_engine.synthesize_stream", side_effect=RuntimeError("stream boom")), \
+             patch("core.pocket_engine.get_pocket_worker", return_value=fake_worker), \
+             patch.object(tts, "_play_samples_float", side_effect=lambda s, sr, device_index=None, label="": played.update(device=device_index)):
+            tts._speak_pocket("hello", self._config_grouped(), device_index=9)
         fake_worker.synthesize.assert_called_once()
         self.assertEqual(played["device"], 9)
 

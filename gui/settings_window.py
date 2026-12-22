@@ -258,6 +258,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
     pocket_enabled_var = tk.BooleanVar(window, value=_pocket_cfg_init.get('enabled', False))
     pocket_voice_var = tk.StringVar(window, value=_pocket_cfg_init.get('voice', 'alba'))
     pocket_hf_token_var = tk.StringVar(window, value=_pocket_cfg_init.get('hf_token', ''))
+    pocket_streaming_var = tk.BooleanVar(window, value=_pocket_cfg_init.get('streaming', True))
     zipvoice_sample_var = tk.StringVar(window, value=default_zipvoice_sample)
     zipvoice_sample_display_var = tk.StringVar(
         window,
@@ -1146,6 +1147,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         pocket_enabled_var=pocket_enabled_var,
         pocket_voice_var=pocket_voice_var,
         pocket_hf_token_var=pocket_hf_token_var,
+        pocket_streaming_var=pocket_streaming_var,
         get_selected_device_index=get_selected_device_index,
     )
 
@@ -1486,6 +1488,7 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
         _pocket_save['enabled'] = pocket_enabled_var.get()
         _pocket_save['voice'] = pocket_voice_var.get()
         _pocket_save['hf_token'] = pocket_hf_token_var.get().strip()
+        _pocket_save['streaming'] = pocket_streaming_var.get()
 
         hardware_config_save = config.setdefault('hardware', {})
         hardware_config_save['kokoro_execution_provider'] = kokoro_execution_provider_var.get()

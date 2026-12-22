@@ -104,6 +104,38 @@ def synthesize_stream(text, voice, hf_token=""):
         _synth_lock.release()
 
 
+def split_sentences(text):
+    """Split text into sentences for progressive (grouped) synthesis."""
+    parts = re.split(r"(?<=[.!?…])\s+|\n+", (text or "").strip())
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def synthesize_sentence_groups(text, voice, hf_token=""):
+    """Yield batch-synthesized audio per progressive sentence group.
+
+    Group sizes grow 1, 2, 3, 3, ... sentences: the first group (one
+    sentence) finishes fast for low first-audio latency, later groups are
+    larger for efficiency. Each group is synthesized with the batch
+    generate() (gapless audio within the group); callers overlap playback
+    of earlier groups with synthesis of later ones (producer thread), so
+    no chunk-arrival underruns occur like the frame-stream pacing can cause.
+    Yields (float32 samples, sample_rate) per group.
+    """
+    runtime = _get_runtime(hf_token)
+    sentences = split_sentences(text)
+    if not sentences:
+        return
+    idx = 0
+    group_size = 1
+    with _synth_lock:
+        while idx < len(sentences):
+            group = sentences[idx:idx + group_size]
+            idx += len(group)
+            audio = runtime.generate(" ".join(group), voice=voice)
+            yield np.asarray(audio, dtype=np.float32).reshape(-1), int(runtime.sample_rate)
+            group_size = min(group_size + 1, 3)
+
+
 def pocket_voices_dir():
     """Directory for user-created cloned voices (scanned by the voice dropdown)."""
     return get_resource_path(os.path.join("models", "pocket_voices"))

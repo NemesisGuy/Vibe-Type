@@ -388,7 +388,7 @@ def build_hardware_tab(tab, window, *, kokoro_execution_provider_var, piper_exec
 
 
 def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocket_hf_token_var,
-                     get_selected_device_index):
+                     pocket_streaming_var=None, get_selected_device_index):
     """Pocket TTS tab: ONNX bundle (preferred, in-process) with .venv_pocket worker fallback."""
     from core.tts import test_pocket_voice
     from core.pocket_engine import ensure_pocket_environment, pocket_environment_ready
@@ -580,6 +580,8 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
     create_btn.pack(side="left", padx=(0, 5))
     ttk.Button(btn_row, text="Delete custom voice", command=_run_delete_voice).pack(side="left")
     ttk.Label(frame, textvariable=create_status_var).grid(row=9, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+    if pocket_streaming_var is not None:
+        ttk.Checkbutton(frame, text="Stream chunks (fastest first sound; may glitch — off = smooth sentence-grouped playback)", variable=pocket_streaming_var).grid(row=10, column=0, columnspan=2, sticky="w", padx=5, pady=(6, 2))
 
     test_frame = ttk.LabelFrame(tab, text="Test Pocket TTS Voice", padding="10")
     test_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
