@@ -10,7 +10,7 @@ import json
 import threading
 from types import SimpleNamespace
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import filedialog, ttk, messagebox
 
 import requests
 
@@ -401,22 +401,44 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
     # Voice choices: builtins + custom embeddings/prompts in models/pocket_voices/
     _builtin_voices = ["alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma"]
     _custom_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "pocket_voices")
-    _custom_voices = []
-    try:
-        for _fn in sorted(os.listdir(_custom_dir)):
-            if _fn.endswith((".safetensors", ".wav")):
-                _custom_voices.append(os.path.splitext(_fn)[0])
-    except OSError:
-        pass
-    _voice_options = _builtin_voices + [v for v in _custom_voices if v not in _builtin_voices]
-    if pocket_voice_var.get() not in _voice_options:
-        _voice_options = ([pocket_voice_var.get()] if pocket_voice_var.get() else []) + _voice_options
-    ttk.Label(frame, text="Voice:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
-    ttk.OptionMenu(frame, pocket_voice_var, pocket_voice_var.get() or "alba", *_voice_options).grid(row=1, column=1, sticky="ew", padx=5)
 
-    ttk.Label(frame, text="HF Token (gated weights):").grid(row=2, column=0, sticky="w", padx=5, pady=2)
+    def _scan_custom_voices():
+        names = []
+        try:
+            for _fn in sorted(os.listdir(_custom_dir)):
+                if _fn.endswith((".safetensors", ".wav")):
+                    names.append(os.path.splitext(_fn)[0])
+        except OSError:
+            pass
+        return names
+
+    def _all_voice_options():
+        customs = [v for v in _scan_custom_voices() if v not in _builtin_voices]
+        options = _builtin_voices + customs
+        if pocket_voice_var.get() and pocket_voice_var.get() not in options:
+            options = [pocket_voice_var.get()] + options
+        return options
+
+    _voice_options = _all_voice_options()
+    ttk.Label(frame, text="Voice:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
+    voice_option_menu = ttk.OptionMenu(frame, pocket_voice_var, pocket_voice_var.get() or "alba", *_voice_options)
+    voice_option_menu.grid(row=1, column=1, sticky="ew", padx=5)
+
+    def _refresh_voice_options(select=None):
+        """Re-scan models/pocket_voices and rebuild the Voice dropdown."""
+        options = _all_voice_options()
+        menu = voice_option_menu["menu"]
+        menu.delete(0, "end")
+        for opt in options:
+            menu.add_command(label=opt, command=lambda v=opt: pocket_voice_var.set(v))
+        if select and select in options:
+            pocket_voice_var.set(select)
+        elif pocket_voice_var.get() not in options:
+            pocket_voice_var.set(options[0])
+
+    ttk.Label(frame, text="HF Token (other builtins + fallback only):").grid(row=2, column=0, sticky="w", padx=5, pady=2)
     ttk.Entry(frame, textvariable=pocket_hf_token_var, show="*").grid(row=2, column=1, sticky="ew", padx=5)
-    ttk.Label(frame, text="Weights are gated on Hugging Face (kyutai/pocket-tts): accept the terms, then paste a token with read access.").grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+    ttk.Label(frame, text="ONNX alba + cloned voices need no token. This only unlocks the other builtin voices (gated kyutai repo) and the torch fallback worker.").grid(row=3, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
     from core.pocket_onnx_engine import pocket_onnx_available as _pocket_onnx_available
     if _pocket_onnx_available():
@@ -439,12 +461,12 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
             except Exception as e:
                 message = f"Install failed: {e}"
             def _done():
-                btn.configure(state="normal", text="Install Pocket TTS environment")
+                btn.configure(state="normal", text="Install fallback torch environment (.venv_pocket)")
                 env_status_var.set(message)
             window.after(0, _done)
         threading.Thread(target=_worker, daemon=True).start()
 
-    btn = ttk.Button(frame, text="Install Pocket TTS environment", command=_install_env)
+    btn = ttk.Button(frame, text="Install fallback torch environment (.venv_pocket)", command=_install_env)
     btn.grid(row=4, column=1, sticky="w", padx=5, pady=5)
 
     def _download_onnx_bundle():
@@ -471,6 +493,72 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
     _dl_btn = ttk.Button(frame, text="Download ONNX bundle", command=_download_onnx_bundle)
     _dl_btn.grid(row=5, column=1, sticky="w", padx=5)
 
+    # --- Create a cloned voice embedding from an audio sample ---
+    ttk.Label(frame, text="Create voice from sample (.wav):").grid(row=6, column=0, sticky="w", padx=5, pady=(8, 2))
+    sample_var = tk.StringVar(window, value="")
+    ttk.Entry(frame, textvariable=sample_var).grid(row=6, column=1, sticky="ew", padx=5, pady=(8, 2))
+    ttk.Label(frame, text="Voice name:").grid(row=7, column=0, sticky="w", padx=5, pady=2)
+    voice_name_var = tk.StringVar(window, value="")
+    ttk.Entry(frame, textvariable=voice_name_var).grid(row=7, column=1, sticky="ew", padx=5, pady=2)
+    create_status_var = tk.StringVar(window, value="A few seconds of clear speech works best. The new voice appears in the Voice dropdown above.")
+
+    def _browse_sample():
+        chosen = filedialog.askopenfilename(
+            title="Pick a voice sample",
+            filetypes=[("Audio", "*.wav *.mp3 *.flac *.ogg"), ("WAV", "*.wav"), ("All files", "*.*")],
+        )
+        if chosen:
+            sample_var.set(chosen)
+            if not voice_name_var.get().strip():
+                voice_name_var.set(os.path.splitext(os.path.basename(chosen))[0])
+
+    def _run_create_embedding():
+        from core.pocket_onnx_engine import create_voice_embedding, normalize_voice_name, pocket_voices_dir
+        sample = sample_var.get().strip()
+        if not sample:
+            create_status_var.set("Pick an audio sample first (Browse...).")
+            return
+        name = voice_name_var.get().strip() or os.path.splitext(os.path.basename(sample))[0]
+        try:
+            normalized = normalize_voice_name(name)
+        except ValueError as e:
+            create_status_var.set(str(e))
+            return
+        dest = os.path.join(pocket_voices_dir(), normalized + ".safetensors")
+        if os.path.exists(dest) and not messagebox.askyesno(
+            "Overwrite voice?", f"A voice named '{normalized}' already exists. Overwrite it?"
+        ):
+            return
+        create_btn.configure(state="disabled", text="Creating...")
+        create_status_var.set(f"Creating '{normalized}' from sample (encoding audio)...")
+
+        def _worker():
+            try:
+                create_voice_embedding(
+                    sample, name,
+                    hf_token=pocket_hf_token_var.get().strip(),
+                    overwrite=True,  # overwrite confirmed above when the file existed
+                )
+                message = f"Created voice '{normalized}' — selected in the Voice dropdown. Use Test Voice below."
+            except Exception as e:
+                message = f"Create failed: {e}"
+
+            def _done():
+                create_btn.configure(state="normal", text="Create embedding")
+                create_status_var.set(message)
+                if message.startswith("Created voice"):
+                    _refresh_voice_options(select=normalized)
+            window.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    btn_row = ttk.Frame(frame)
+    btn_row.grid(row=8, column=1, sticky="w", padx=5, pady=2)
+    ttk.Button(btn_row, text="Browse...", command=_browse_sample).pack(side="left", padx=(0, 5))
+    create_btn = ttk.Button(btn_row, text="Create embedding", command=_run_create_embedding)
+    create_btn.pack(side="left")
+    ttk.Label(frame, textvariable=create_status_var).grid(row=9, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+
     test_frame = ttk.LabelFrame(tab, text="Test Pocket TTS Voice", padding="10")
     test_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
     test_frame.columnconfigure(0, weight=1)
@@ -491,7 +579,7 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
 
     pocket_test_button = ttk.Button(test_frame, text="Test Voice", command=_run_pocket_test)
     pocket_test_button.grid(row=0, column=1, padx=5, pady=5)
-    ttk.Label(test_frame, text="Note: ONNX streams audio chunk-by-chunk (first sound in <1 s once loaded; first ever synth loads the model, ~3 s). Custom cloned voices: place .safetensors/.wav in models\\pocket_voices\\").grid(
+    ttk.Label(test_frame, text="Note: ONNX streams audio chunk-by-chunk (first sound in <1 s once loaded). Create cloned voices from a sample above, or drop .safetensors/.wav files into models\\pocket_voices\\ — they appear in the Voice dropdown.").grid(
         row=1, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
 

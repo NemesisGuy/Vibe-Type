@@ -9,6 +9,7 @@ ONNX bundle is absent.
 """
 import logging
 import os
+import re
 import threading
 import time
 
@@ -101,3 +102,66 @@ def synthesize_stream(text, voice, hf_token=""):
             yield np.asarray(chunk, dtype=np.float32).reshape(-1), int(runtime.sample_rate)
     finally:
         _synth_lock.release()
+
+
+def pocket_voices_dir():
+    """Directory for user-created cloned voices (scanned by the voice dropdown)."""
+    return get_resource_path(os.path.join("models", "pocket_voices"))
+
+
+def normalize_voice_name(name):
+    """Voice stem from a display name: lowercase [a-z0-9_-], dashes collapsed.
+
+    Mirrors PocketTTS-MCP's _normalize_voice_name so names port across projects.
+    """
+    normalized = re.sub(r"[^a-z0-9_-]+", "-", (name or "").strip().lower())
+    normalized = re.sub(r"-+", "-", normalized).strip("-")
+    if not normalized:
+        raise ValueError("voice name must contain letters or numbers")
+    return normalized
+
+
+def create_voice_embedding(audio_path, voice_name, hf_token="", overwrite=False):
+    """Create a reusable Pocket voice embedding from an audio sample.
+
+    Encodes the sample with the ONNX runtime, exports the conditioned state
+    to safetensors in kyutai "module/key" format (same layout as the builtin
+    alba.safetensors, so the existing loader reads it unchanged), and saves
+    it as models/pocket_voices/<name>.safetensors. Returns the saved path.
+
+    The new voice is immediately usable: _resolve_pocket_voice finds the
+    .safetensors by stem, and the Settings dropdown lists it.
+    """
+    source = os.path.abspath(audio_path or "")
+    if not os.path.exists(source):
+        raise FileNotFoundError(f"Audio sample not found: {source}")
+    normalized = normalize_voice_name(voice_name)
+    dest_dir = pocket_voices_dir()
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, normalized + ".safetensors")
+    if os.path.exists(dest) and not overwrite:
+        raise FileExistsError(
+            f"Voice embedding already exists: {normalized}. Pass overwrite=True to replace."
+        )
+    runtime = _get_runtime(hf_token)
+    with _synth_lock:
+        state = runtime.prepare_voice_state(source)
+        flat = {}
+        for entry in runtime.flow_state_manifest:
+            tensor = state.get(entry["input_name"])
+            if tensor is None:
+                continue
+            tensor = np.array(tensor, copy=True)
+            if tensor.size == 0:
+                # Zero-size placeholders (e.g. current_end) are re-derived by
+                # the loader; skip them so safetensors round-trips cleanly.
+                continue
+            flat[f"{entry['module']}/{entry['key']}"] = np.ascontiguousarray(tensor)
+    if not flat:
+        raise RuntimeError("Embedding export produced no tensors (empty voice state).")
+    from safetensors.numpy import save_file
+    tmp = dest + ".part"
+    save_file(flat, tmp, metadata={"format": "pt"})
+    os.replace(tmp, dest)
+    logger.info(f"Created Pocket voice embedding '{normalized}' from {source} -> {dest}")
+    return dest

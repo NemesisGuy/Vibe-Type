@@ -1,4 +1,6 @@
 """Tests for core.pocket_onnx_engine + _speak_pocket streaming preference/fallback."""
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -8,11 +10,23 @@ import core.pocket_onnx_engine as poe
 import core.tts as tts
 
 
+FAKE_MANIFEST = [
+    {"module": "transformer.layers.0.self_attn", "key": "cache", "input_name": "state_0",
+     "shape": [2, 1, 4, 2, 2], "dtype": "float32"},
+    {"module": "transformer.layers.0.self_attn", "key": "current_end", "input_name": "state_1",
+     "shape": [0], "dtype": "float32"},
+    {"module": "transformer.layers.0.self_attn", "key": "step", "input_name": "state_2",
+     "shape": [1], "dtype": "int64"},
+]
+
+
 class FakeRuntime:
     sample_rate = 24000
+    flow_state_manifest = FAKE_MANIFEST
 
     def __init__(self, *a, **kw):
         self.calls = []
+        self.step_value = 7
 
     def generate(self, text, voice=None):
         self.calls.append((text, voice))
@@ -22,6 +36,13 @@ class FakeRuntime:
         self.calls.append((text, voice))
         yield np.zeros(1200, dtype=np.float32)
         yield np.zeros(1200, dtype=np.float32)
+
+    def prepare_voice_state(self, voice):
+        return {
+            "state_0": np.ones((2, 1, 4, 2, 2), dtype=np.float32),
+            "state_1": np.zeros((0,), dtype=np.float32),
+            "state_2": np.array([self.step_value], dtype=np.int64),
+        }
 
 
 class FakeOutputStream:
@@ -94,6 +115,72 @@ class TestPocketOnnxEngine(unittest.TestCase):
             gen.close()
         self.assertTrue(poe._synth_lock.acquire(blocking=False))
         poe._synth_lock.release()
+
+
+class TestCreateVoiceEmbedding(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.voices_dir = os.path.join(self._tmp.name, "pocket_voices")
+        self.sample = os.path.join(self._tmp.name, "sample.wav")
+        with open(self.sample, "wb") as f:
+            f.write(b"RIFFfake")
+        self.fake = FakeRuntime()
+        poe._runtime = None
+        poe._warm_thread = None
+
+    def tearDown(self):
+        poe._runtime = None
+        poe._warm_thread = None
+
+    def _create(self, name="My Voice!", **kw):
+        with patch.object(poe, "pocket_voices_dir", return_value=self.voices_dir), \
+             patch.object(poe, "_get_runtime", return_value=self.fake):
+            return poe.create_voice_embedding(self.sample, name, **kw)
+
+    def test_saves_safetensors_in_kyutai_format(self):
+        dest = self._create()
+        self.assertEqual(os.path.basename(dest), "my-voice.safetensors")
+        self.assertTrue(os.path.exists(dest))
+
+        from safetensors.numpy import load_file
+        flat = load_file(dest)
+        # Zero-size current_end is skipped; cache + step exported as module/key.
+        self.assertEqual(
+            set(flat),
+            {"transformer.layers.0.self_attn/cache", "transformer.layers.0.self_attn/step"},
+        )
+        self.assertEqual(flat["transformer.layers.0.self_attn/cache"].shape, (2, 1, 4, 2, 2))
+        self.assertEqual(flat["transformer.layers.0.self_attn/step"].dtype, np.int64)
+
+        # Round-trips through the real runtime loader shape.
+        from core.pocket_onnx_runtime import PocketTTSOnnx
+        nested = PocketTTSOnnx._import_model_state_file(dest)
+        self.assertEqual(int(nested["transformer.layers.0.self_attn"]["step"][0]), 7)
+
+    def test_missing_audio_raises(self):
+        with patch.object(poe, "pocket_voices_dir", return_value=self.voices_dir):
+            with self.assertRaises(FileNotFoundError):
+                poe.create_voice_embedding(os.path.join(self._tmp.name, "nope.wav"), "x")
+
+    def test_invalid_name_raises(self):
+        with self.assertRaises(ValueError):
+            poe.normalize_voice_name("!!!")
+
+    def test_normalize_voice_name(self):
+        self.assertEqual(poe.normalize_voice_name("  Bricktop 2! "), "bricktop-2")
+        self.assertEqual(poe.normalize_voice_name("../../evil"), "evil")
+
+    def test_existing_requires_overwrite(self):
+        self._create("dup")
+        with self.assertRaises(FileExistsError):
+            self._create("dup")
+        # Overwrite replaces content (step value changes).
+        self.fake.step_value = 42
+        dest = self._create("dup", overwrite=True)
+        from safetensors.numpy import load_file
+        flat = load_file(dest)
+        self.assertEqual(int(flat["transformer.layers.0.self_attn/step"][0]), 42)
 
 
 class TestSpeakPocketPreference(unittest.TestCase):
