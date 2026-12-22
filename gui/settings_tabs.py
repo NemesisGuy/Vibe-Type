@@ -500,7 +500,7 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
     ttk.Label(frame, text="Voice name:").grid(row=7, column=0, sticky="w", padx=5, pady=2)
     voice_name_var = tk.StringVar(window, value="")
     ttk.Entry(frame, textvariable=voice_name_var).grid(row=7, column=1, sticky="ew", padx=5, pady=2)
-    create_status_var = tk.StringVar(window, value="A few seconds of clear speech works best. The new voice appears in the Voice dropdown above.")
+    create_status_var = tk.StringVar(window, value="Use 10+ seconds of clear speech for a good match — 3-4s clips clone poorly. The new voice appears in the Voice dropdown above.")
 
     def _browse_sample():
         chosen = filedialog.askopenfilename(
@@ -552,11 +552,33 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _run_delete_voice():
+        selected = pocket_voice_var.get().strip()
+        if not selected:
+            return
+        if selected in _builtin_voices:
+            create_status_var.set(f"'{selected}' is a builtin voice and cannot be deleted.")
+            return
+        if not messagebox.askyesno(
+            "Delete voice?",
+            f"Delete custom voice '{selected}'? This removes its file from models\\pocket_voices\\.",
+        ):
+            return
+        try:
+            from core.pocket_onnx_engine import delete_voice_embedding
+            delete_voice_embedding(selected)
+        except Exception as e:
+            create_status_var.set(f"Delete failed: {e}")
+            return
+        _refresh_voice_options(select="alba")
+        create_status_var.set(f"Deleted custom voice '{selected}'.")
+
     btn_row = ttk.Frame(frame)
     btn_row.grid(row=8, column=1, sticky="w", padx=5, pady=2)
     ttk.Button(btn_row, text="Browse...", command=_browse_sample).pack(side="left", padx=(0, 5))
     create_btn = ttk.Button(btn_row, text="Create embedding", command=_run_create_embedding)
-    create_btn.pack(side="left")
+    create_btn.pack(side="left", padx=(0, 5))
+    ttk.Button(btn_row, text="Delete custom voice", command=_run_delete_voice).pack(side="left")
     ttk.Label(frame, textvariable=create_status_var).grid(row=9, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
     test_frame = ttk.LabelFrame(tab, text="Test Pocket TTS Voice", padding="10")

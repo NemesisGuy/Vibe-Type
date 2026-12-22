@@ -19,8 +19,9 @@ from core.config_manager import load_config, save_config
 import gui.settings_window
 from gui.status_overlay import StatusOverlay
 from core import app_state as _app_state
-from core.app_state import register_status_callback, register_command_queue, stop_mcp, interrupt_speech, toggle_dictation, is_mcp_running
-from core.api_manager import stop_api_server, is_api_running as _api_is_running
+from core.app_state import register_status_callback, register_command_queue, start_mcp, stop_mcp, interrupt_speech, toggle_dictation, is_mcp_running
+from core.api_manager import start_api_server, stop_api_server, is_api_running as _api_is_running
+import gui.theme_manager
 from core.audio_capture import get_input_device_details, resolve_input_device_index
 from core.tts import get_output_device_details, resolve_output_device_index
 
@@ -188,8 +189,39 @@ class TrayApplication:
 
     def _on_settings_saved(self):
         self._load_state_from_config()
+        # Live-apply what used to require an app restart: theme, hotkey
+        # bindings/enable toggle, and API/MCP service state. All other
+        # settings are already read fresh from config on each use.
+        try:
+            gui.theme_manager.apply_theme(self.root)
+        except Exception as e:
+            print(f"Applying theme on save failed: {e}")
+        try:
+            from core.hotkey_handler import restart_hotkey_listener
+            restart_hotkey_listener()
+        except Exception as e:
+            print(f"Restarting hotkey listener on save failed: {e}")
+        self._apply_services_on_save()
         if self.tray_icon:
             self.tray_icon.update_menu()
+
+    def _apply_services_on_save(self):
+        """Reconcile API/MCP running state with saved config (no app restart)."""
+        config = load_config()
+        api_cfg = config.get('api', {})
+        try:
+            if not api_cfg.get('enabled', True):
+                if _api_is_running():
+                    stop_api_server()
+            elif api_cfg.get('auto_start', False) and not _api_is_running():
+                start_api_server()
+        except Exception as e:
+            print(f"Applying API settings on save failed: {e}")
+        try:
+            if config.get('mcp', {}).get('auto_start') and not is_mcp_running():
+                start_mcp()
+        except Exception as e:
+            print(f"Applying MCP settings on save failed: {e}")
 
     def _kill_process_tree(self, pid):
         """Kill a child process and its descendants (venv launcher -> base python)."""

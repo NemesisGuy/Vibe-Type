@@ -165,3 +165,33 @@ def create_voice_embedding(audio_path, voice_name, hf_token="", overwrite=False)
     os.replace(tmp, dest)
     logger.info(f"Created Pocket voice embedding '{normalized}' from {source} -> {dest}")
     return dest
+
+
+def delete_voice_embedding(name):
+    """Delete a user-created voice (<name>.safetensors or .wav in pocket_voices).
+
+    Builtin voices live in the ONNX bundle and cannot be deleted here.
+    Returns the deleted file path. Raises FileNotFoundError if no custom
+    voice with that stem exists.
+    """
+    normalized = normalize_voice_name(name)
+    voices_dir = pocket_voices_dir()
+    for ext in (".safetensors", ".wav"):
+        candidate = os.path.join(voices_dir, normalized + ext)
+        if os.path.exists(candidate):
+            os.remove(candidate)
+            logger.info(f"Deleted Pocket custom voice '{normalized}' ({candidate})")
+            # Drop cached voice state so the deleted voice can't be reused
+            # from memory under its stem/path keys.
+            runtime = _runtime
+            if runtime is not None:
+                for cache in (getattr(runtime, "_voice_cache", None),
+                              getattr(runtime, "_voice_state_cache", None)):
+                    if isinstance(cache, dict):
+                        for key in (normalized, candidate, os.path.abspath(candidate)):
+                            cache.pop(key, None)
+            return candidate
+    raise FileNotFoundError(
+        f"No custom Pocket voice '{normalized}' found in {voices_dir} "
+        f"(builtin voices cannot be deleted)."
+    )

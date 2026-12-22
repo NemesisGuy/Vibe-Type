@@ -102,8 +102,15 @@ class TestPocketWorker(unittest.TestCase):
 
 class TestPocketConfigDefaults(unittest.TestCase):
     def test_pocket_defaults_present(self):
-        from core.config_manager import load_config
-        cfg = load_config()
+        # Isolate from the live user config (whose voice legitimately differs
+        # once a user picks a custom voice): point load_config at a missing
+        # file so it returns the factory defaults.
+        import os
+        import core.config_manager as cm
+        missing = os.path.join(tempfile.gettempdir(), "vibetype-no-such-config.json")
+        with patch.object(cm, "get_config_path", return_value=missing), \
+             patch.object(cm, "get_default_input_device_index", return_value=0):
+            cfg = cm.load_config()
         self.assertIn("Pocket TTS", cfg.get("tts_providers", {}))
         self.assertEqual(cfg["tts_providers"]["Pocket TTS"]["voice"], "alba")
 

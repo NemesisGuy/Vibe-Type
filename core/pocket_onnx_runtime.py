@@ -2,9 +2,13 @@
 PocketTTS ONNX - bundle-aware ONNX inference for Pocket TTS.
 
 Vendored from KevinAHM/pocket-tts-onnx (Apache-2.0 code; CC-BY-4.0 weights)
-with one change: builtin voice embeddings are loaded from the local bundle
-(`embeddings/<voice>.safetensors`) when present, before falling back to the
-Hugging Face hub (gated kyutai/pocket-tts repo).
+with local changes:
+1. Builtin voice embeddings load from the local bundle
+   (`embeddings/<voice>.safetensors`) when present, before falling back to
+   the Hugging Face hub (gated kyutai/pocket-tts repo).
+2. _load_audio downmixes multichannel WAVs to mono (upstream fed interleaved
+   stereo samples to the encoder as mono, corrupting voice cloning inputs).
+3. encode_voice trims leading/trailing near-silence before encoding.
 """
 
 import json
@@ -236,8 +240,26 @@ class PocketTTSOnnx:
         if path.suffix.lower() == ".wav":
             with wave.open(str(path), "rb") as wav_file:
                 sr = wav_file.getframerate()
+                channels = max(1, wav_file.getnchannels())
+                sampwidth = wav_file.getsampwidth()
                 raw_data = wav_file.readframes(-1)
-                audio = np.frombuffer(raw_data, dtype=np.int16).astype(np.float32) / 32768.0
+                if sampwidth == 2:
+                    audio = np.frombuffer(raw_data, dtype=np.int16).astype(np.float32) / 32768.0
+                elif sampwidth == 4:
+                    audio = np.frombuffer(raw_data, dtype=np.int32).astype(np.float32) / 2147483648.0
+                elif sampwidth == 1:
+                    audio = (np.frombuffer(raw_data, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+                elif sampwidth == 3:
+                    triplets = np.frombuffer(raw_data, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+                    ints = triplets[:, 0] | (triplets[:, 1] << 8) | (triplets[:, 2] << 16)
+                    ints = np.where(ints >= 1 << 23, ints - (1 << 24), ints)
+                    audio = ints.astype(np.float32) / 8388608.0
+                else:
+                    raise ValueError(f"Unsupported WAV sample width: {sampwidth} bytes")
+                if channels > 1:
+                    # Local patch: upstream treated interleaved stereo samples
+                    # as mono, producing garbage voice-encoder input.
+                    audio = audio.reshape(-1, channels).mean(axis=1)
         else:
             if not HAS_SOUNDFILE:
                 raise ImportError("soundfile required for non-wav voice cloning inputs.")
@@ -256,8 +278,31 @@ class PocketTTSOnnx:
 
         return audio.reshape(1, 1, -1)
 
+    @staticmethod
+    def _trim_silence(audio: np.ndarray, sample_rate: int) -> np.ndarray:
+        """Trim leading/trailing near-silence (50 ms padding kept).
+
+        Voice samples often start with a second of digital silence; encoding
+        it wastes the conditioning context and dilutes the speaker match.
+        """
+        flat = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if flat.size == 0:
+            return flat
+        peak = float(np.max(np.abs(flat)))
+        if peak <= 0:
+            return flat
+        above = np.flatnonzero(np.abs(flat) > peak * 0.02)
+        if above.size == 0:
+            return flat
+        pad = int(0.05 * sample_rate)
+        start = max(0, int(above[0]) - pad)
+        end = min(flat.size, int(above[-1]) + 1 + pad)
+        return flat[start:end]
+
     def encode_voice(self, audio_path: Union[str, Path]) -> np.ndarray:
         audio = self._load_audio(audio_path)
+        # Local patch: don't spend voice conditioning on leading silence.
+        audio = self._trim_silence(audio, self.sample_rate).reshape(1, 1, -1)
         embeddings = self.mimi_encoder.run(None, {"audio": audio})[0]
         while embeddings.ndim > 3:
             embeddings = embeddings.squeeze(0)

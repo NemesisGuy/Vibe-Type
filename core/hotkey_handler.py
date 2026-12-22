@@ -21,6 +21,7 @@ from core.app_state import (
 )
 
 listener_thread = None
+_listener = None
 
 def _sanitize_hotkey_string(hotkey_string: str) -> str:
     """
@@ -87,10 +88,16 @@ def _start_listener():
             return
 
         logger.info(f"Attempting to start GlobalHotKeys listener for: {list(hotkeys_to_listen.keys())}")
-        
+
+        global _listener
         with keyboard.GlobalHotKeys(hotkeys_to_listen) as h:
-            h.join()
-            
+            _listener = h
+            try:
+                h.join()
+            finally:
+                if _listener is h:
+                    _listener = None
+
     except Exception:
         logger.exception("FATAL ERROR in hotkey listener thread")
 
@@ -103,3 +110,24 @@ def start_hotkey_listener():
         listener_thread.start()
     else:
         logger.info("Hotkey listener already running.")
+
+def stop_hotkey_listener():
+    """Stops the running listener (if any) so settings can re-apply live."""
+    listener = _listener
+    if listener is not None:
+        try:
+            listener.stop()
+        except Exception:
+            logger.exception("Error stopping hotkey listener")
+
+def restart_hotkey_listener():
+    """Restart the listener with current config (hotkey bindings / enable toggle).
+
+    Called on Settings save so binding changes apply immediately instead of
+    requiring an app restart.
+    """
+    stop_hotkey_listener()
+    thread = listener_thread
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+        thread.join(timeout=3)
+    start_hotkey_listener()

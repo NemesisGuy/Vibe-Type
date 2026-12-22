@@ -1,7 +1,11 @@
 """Tests for core.hotkey_handler sanitize + action coverage (audit B13)."""
 import re
+import threading
+import time
 import unittest
+from unittest.mock import patch
 
+import core.hotkey_handler as hh
 from core.hotkey_handler import _sanitize_hotkey_string
 
 
@@ -43,6 +47,89 @@ class TestActionCoverage(unittest.TestCase):
         keys = _handler_action_keys()
         for action in ("summarize_text", "correct_text", "interrupt_speech"):
             self.assertIn(action, keys)
+
+
+class FakeGlobalHotKeys:
+    instances = []
+
+    def __init__(self, hotkeys):
+        self.hotkeys = hotkeys
+        self.stopped = False
+        self._released = threading.Event()
+        FakeGlobalHotKeys.instances.append(self)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def join(self):
+        self._released.wait(timeout=5)
+
+    def stop(self):
+        self.stopped = True
+        self._released.set()
+
+
+def _wait_for(predicate, timeout=5.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+class TestRestartListener(unittest.TestCase):
+    def setUp(self):
+        FakeGlobalHotKeys.instances = []
+        self._saved_thread = hh.listener_thread
+        self._saved_listener = hh._listener
+        hh.listener_thread = None
+        hh._listener = None
+
+    def tearDown(self):
+        try:
+            hh.stop_hotkey_listener()
+            thread = hh.listener_thread
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2)
+        finally:
+            hh.listener_thread = self._saved_thread
+            hh._listener = self._saved_listener
+
+    def _config(self, hotkey, enabled=True):
+        return {"privacy": {"enable_hotkeys": enabled},
+                "hotkeys": {"toggle_dictation": [hotkey]}}
+
+    def test_restart_rebinds_with_new_config(self):
+        with patch.object(hh.keyboard, "GlobalHotKeys", FakeGlobalHotKeys), \
+             patch.object(hh, "load_config", return_value=self._config("<alt>+<caps_lock>")):
+            hh.start_hotkey_listener()
+            self.assertTrue(_wait_for(lambda: len(FakeGlobalHotKeys.instances) == 1))
+            first = FakeGlobalHotKeys.instances[0]
+            self.assertIn("<alt>+<caps_lock>", first.hotkeys)
+
+            with patch.object(hh, "load_config", return_value=self._config("<ctrl>+<alt>+d")):
+                hh.restart_hotkey_listener()
+            self.assertTrue(_wait_for(lambda: len(FakeGlobalHotKeys.instances) == 2))
+            second = FakeGlobalHotKeys.instances[1]
+            self.assertTrue(first.stopped)
+            self.assertIn("<ctrl>+<alt>+d", second.hotkeys)
+            self.assertNotIn("<alt>+<caps_lock>", second.hotkeys)
+
+    def test_restart_with_hotkeys_disabled_starts_nothing(self):
+        with patch.object(hh.keyboard, "GlobalHotKeys", FakeGlobalHotKeys), \
+             patch.object(hh, "load_config", return_value=self._config("<alt>+<caps_lock>")):
+            hh.start_hotkey_listener()
+            self.assertTrue(_wait_for(lambda: len(FakeGlobalHotKeys.instances) == 1))
+
+            with patch.object(hh, "load_config", return_value=self._config("<alt>+<caps_lock>", enabled=False)):
+                hh.restart_hotkey_listener()
+            time.sleep(0.3)
+            self.assertEqual(len(FakeGlobalHotKeys.instances), 1)
+            self.assertTrue(FakeGlobalHotKeys.instances[0].stopped)
 
 
 if __name__ == "__main__":

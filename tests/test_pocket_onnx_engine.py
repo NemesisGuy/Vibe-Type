@@ -171,6 +171,25 @@ class TestCreateVoiceEmbedding(unittest.TestCase):
         self.assertEqual(poe.normalize_voice_name("  Bricktop 2! "), "bricktop-2")
         self.assertEqual(poe.normalize_voice_name("../../evil"), "evil")
 
+    def test_delete_removes_file_and_clears_caches(self):
+        dest = self._create("To Delete")
+        self.fake._voice_cache = {dest: 1, "to-delete": 2}
+        self.fake._voice_state_cache = {dest: 3}
+        poe._runtime = self.fake
+        with patch.object(poe, "pocket_voices_dir", return_value=self.voices_dir):
+            deleted = poe.delete_voice_embedding("to delete!")
+        self.assertEqual(deleted, dest)
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(self.fake._voice_cache, {})
+        self.assertEqual(self.fake._voice_state_cache, {})
+
+    def test_delete_missing_or_builtin_raises(self):
+        with patch.object(poe, "pocket_voices_dir", return_value=self.voices_dir):
+            with self.assertRaises(FileNotFoundError):
+                poe.delete_voice_embedding("never-created")
+            with self.assertRaises(FileNotFoundError):
+                poe.delete_voice_embedding("alba")
+
     def test_existing_requires_overwrite(self):
         self._create("dup")
         with self.assertRaises(FileExistsError):

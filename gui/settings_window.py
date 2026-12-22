@@ -1574,18 +1574,10 @@ def create_settings_window(parent: tk.Tk, on_save_callback=None, on_restart_call
 
         save_config(config)
         window.destroy()
+        # on_save_callback (tray) live-applies theme/hotkeys/services, so no
+        # app restart is needed for settings changes anymore.
         if on_save_callback: on_save_callback()
-        if on_restart_callback:
-            if messagebox.askyesno(
-                "Settings Saved",
-                "Settings saved.\n\nMost changes apply immediately. Hotkeys, theme, and API/MCP auto-start need a restart.\n\nRestart VibeType now?",
-            ):
-                on_restart_callback()
-        else:
-            messagebox.showinfo(
-                "Settings Saved",
-                "Settings saved. Restart VibeType from the tray menu for hotkey/theme/auto-start changes; other changes apply immediately.",
-            )
+        messagebox.showinfo("Settings Saved", "Settings saved. Changes applied.")
 
     button_frame = ttk.Frame(main_frame)
     # Pack BEFORE the notebook in the pack order: the notebook is packed
