@@ -138,6 +138,14 @@ def main():
             _stream.reconfigure(encoding='utf-8', errors='backslashreplace')
         except Exception:
             pass
+    # Timestamp every stdout line so the console/print log shows wall-clock
+    # timing (hotkey -> record -> enhance -> transcribe -> first audio).
+    # Logger output already carries timestamps via configure_logging format.
+    try:
+        from core.logging_utils import install_timestamped_stdout
+        install_timestamped_stdout()
+    except Exception:
+        pass
     try:
         from core.logging_utils import configure_logging
         _log_file = configure_logging()

@@ -45,6 +45,29 @@ tts_interrupt_event = threading.Event()
 current_playback = None
 tts_playback_lock = threading.Lock() # Lock to ensure sequential playback
 
+# perf_counter() when the last dictation recording stopped, set by
+# core.app_state via note_dictation_stopped(). Lets the first-audio log line
+# report end-to-end latency (hotkey stop -> enhance -> transcribe -> first
+# spoken audio) instead of only the TTS-local duration.
+_dictation_stop_perf = None
+
+
+def note_dictation_stopped(at=None):
+    """Record when dictation stopped (called from app_state stop branch)."""
+    global _dictation_stop_perf
+    _dictation_stop_perf = time.perf_counter() if at is None else at
+
+
+def _consume_dictation_stop_age():
+    """Seconds since dictation stopped (once), or None if unset/stale (>5 min)."""
+    global _dictation_stop_perf
+    stopped_at = _dictation_stop_perf
+    _dictation_stop_perf = None
+    if stopped_at is None:
+        return None
+    age = time.perf_counter() - stopped_at
+    return age if 0 <= age < 300 else None
+
 def stop_speech():
     """Stops the current speech and clears the queue."""
     global current_playback
@@ -212,31 +235,63 @@ def _resolve_pocket_voice(voice):
 
 
 def _speak_pocket(text: str, config: dict, device_index: int = None):
-    """Speak via the persistent Pocket TTS worker (.venv_pocket subprocess)."""
+    """Speak via Pocket TTS: ONNX bundle streamed (preferred), torch worker fallback."""
     pocket_config = config.get('tts_providers', {}).get('Pocket TTS', {})
     if not pocket_config.get('enabled'):
         logger.error("Pocket TTS is disabled in the current configuration.")
         return
     voice = _resolve_pocket_voice(pocket_config.get('voice', 'alba'))
     hf_token = pocket_config.get('hf_token', '')
-    samples = None
-    sample_rate = 24000
-    # Preferred: in-process ONNX bundle (no venv / torch / token needed).
+    _t0 = time.perf_counter()
+    # Preferred: in-process ONNX bundle, streamed chunk-by-chunk so first
+    # audio plays in well under a second (warm) instead of waiting for the
+    # full synthesis (measured 4.6s+ for a 9s utterance, ~12s cold).
     try:
         from core import pocket_onnx_engine as _poe
         if _poe.pocket_onnx_available():
-            samples, sample_rate = _poe.synthesize_with_bundle(text, voice, hf_token=hf_token)
+            _gen = _poe.synthesize_stream(text, voice, hf_token=hf_token)
+            try:
+                _first_chunk, _sr = next(_gen)
+            except StopIteration:
+                _first_chunk, _sr = None, 24000
+            if _first_chunk is not None:
+                _age = _consume_dictation_stop_age()
+                _since = f" ({_age:.2f}s since dictation stop)" if _age is not None else ""
+                logger.info(f"Pocket ONNX first audio in {time.perf_counter() - _t0:.2f}s{_since}")
+                _played_samples = len(_first_chunk)
+                try:
+                    with sd.OutputStream(samplerate=_sr, channels=1, dtype='float32', device=device_index) as _stream:
+                        _stream.write(_first_chunk.astype(np.float32))
+                        for _chunk, _chunk_sr in _gen:
+                            if tts_interrupt_event.is_set():
+                                logger.info("Pocket TTS playback interrupted.")
+                                break
+                            _stream.write(_chunk.astype(np.float32))
+                            _played_samples += len(_chunk)
+                finally:
+                    # Release the ONNX synth lock promptly on interrupt/EOF.
+                    _gen.close()
+                logger.info(
+                    f"Pocket ONNX streamed {_played_samples / float(_sr):.1f}s audio "
+                    f"in {time.perf_counter() - _t0:.2f}s"
+                )
+                return
+            logger.warning("Pocket ONNX stream produced no audio; falling back to worker.")
     except Exception as exc:
-        logger.warning("Pocket ONNX synthesis failed (%s); falling back to worker.", exc)
-        samples = None
-    if samples is None:
-        try:
-            from core.pocket_engine import get_pocket_worker
-            worker = get_pocket_worker()
-            samples, sample_rate = worker.synthesize(text, voice, hf_token=hf_token)
-        except Exception as exc:
-            logger.error("Pocket TTS failure: %s", exc)
-            return
+        logger.warning("Pocket ONNX streaming failed (%s); falling back to worker.", exc)
+    # Fallback: persistent torch worker in .venv_pocket (batch synth, then play).
+    samples = None
+    sample_rate = 24000
+    try:
+        from core.pocket_engine import get_pocket_worker
+        worker = get_pocket_worker()
+        samples, sample_rate = worker.synthesize(text, voice, hf_token=hf_token)
+    except Exception as exc:
+        logger.error("Pocket TTS failure: %s", exc)
+        return
+    _age = _consume_dictation_stop_age()
+    _since = f" ({_age:.2f}s since dictation stop)" if _age is not None else ""
+    logger.info(f"Pocket worker first audio in {time.perf_counter() - _t0:.2f}s{_since}")
     if tts_interrupt_event.is_set():
         return
     _play_samples_float(samples, sample_rate, device_index=device_index, label="Pocket TTS")
@@ -258,7 +313,7 @@ def _spawn_test_task(body, on_done=None):
     threading.Thread(target=runner, daemon=True).start()
 
 def test_pocket_voice(text: str, pocket_config: dict, device_index: int = None, on_done=None):
-    """Test Pocket TTS settings (worker subprocess in .venv_pocket)."""
+    """Test Pocket TTS settings (ONNX streamed, worker fallback)."""
     def task():
         config = load_config()
         config.setdefault('tts_providers', {}).setdefault('Pocket TTS', {}).update(pocket_config)

@@ -57,6 +57,20 @@ class TrayApplication:
         # Last-resort child cleanup on interpreter shutdown (Ctrl+C, sys.exit).
         # Tray Exit/Restart already stop children explicitly; this covers the rest.
         atexit.register(self._stop_child_services)
+        self._warm_pocket_onnx()
+
+    def _warm_pocket_onnx(self):
+        """Pre-load the Pocket TTS ONNX runtime in the background when it is
+        the active engine, so the first-ever utterance has no model-load delay."""
+        try:
+            config = load_config()
+            pocket_config = config.get('tts_providers', {}).get('Pocket TTS', {})
+            if config.get('active_tts_provider') == 'Pocket TTS' and pocket_config.get('enabled'):
+                from core.pocket_onnx_engine import pocket_onnx_available, prepare_pocket_onnx_async
+                if pocket_onnx_available():
+                    prepare_pocket_onnx_async(hf_token=pocket_config.get('hf_token', ''))
+        except Exception:
+            pass
 
     def _load_state_from_config(self):
         config = load_config()

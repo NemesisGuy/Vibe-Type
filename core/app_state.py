@@ -221,17 +221,22 @@ def _cleanup_session_audio(audio_path):
 
 def _processing_task_locked(is_ai_task: bool, mode_override: str = None, audio_path: str = "temp_recording.wav"):
     original_audio_path = audio_path
+    _proc_t0 = time.perf_counter()
+    _stage_t0 = _proc_t0
     try:
         _update_status("Transcribing")
         original_audio_path = audio_path
         if load_config().get('audio', {}).get('enhance_enabled'):
             enhanced_path = core.audio_enhance.enhance_audio_file(audio_path)
+            logger.info(f"Enhance stage took {time.perf_counter() - _stage_t0:.2f}s")
             if enhanced_path:
                 audio_path = enhanced_path
             else:
                 _update_status("Transcribing (cleanup unavailable)")
+        _stage_t0 = time.perf_counter()
         try:
             transcribed_text = core.transcription.transcribe_audio(audio_path)
+            logger.info(f"Transcription stage took {time.perf_counter() - _stage_t0:.2f}s")
         except core.transcription.TranscriptionError as e:
             logger.error(f"Transcription failed: {e}")
             return
@@ -261,6 +266,10 @@ def _processing_task_locked(is_ai_task: bool, mode_override: str = None, audio_p
                     _update_status("Speaking")
                     increment_usage("tts_engine_usage", active_tts_provider)
                     text_for_speech = _strip_markdown_for_speech(final_text)
+                    logger.info(
+                        f"Processing (enhance+transcribe) took {time.perf_counter() - _proc_t0:.2f}s; "
+                        f"queueing speech via {active_tts_provider}"
+                    )
                     core.tts.speak_text(text_for_speech)
     finally:
         _cleanup_session_audio(original_audio_path)
@@ -398,6 +407,11 @@ def toggle_dictation(is_ai_dictation: bool = False, mode_override: str = None):
             logger.info("No usable recording captured; nothing to transcribe.")
             _update_status("Idle")
             return
+        # Timestamp the stop so TTS can log hotkey-stop -> first-audio latency.
+        try:
+            core.tts.note_dictation_stopped()
+        except Exception:
+            pass
         processing_thread = threading.Thread(
             target=_processing_task, args=(is_ai_dictation_session, mode_override, audio_path), daemon=True
         )

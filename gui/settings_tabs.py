@@ -389,7 +389,7 @@ def build_hardware_tab(tab, window, *, kokoro_execution_provider_var, piper_exec
 
 def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocket_hf_token_var,
                      get_selected_device_index):
-    """Pocket TTS tab: Kyutai PocketTTS voice cloning in its own .venv_pocket worker."""
+    """Pocket TTS tab: ONNX bundle (preferred, in-process) with .venv_pocket worker fallback."""
     from core.tts import test_pocket_voice
     from core.pocket_engine import ensure_pocket_environment, pocket_environment_ready
 
@@ -491,7 +491,7 @@ def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocke
 
     pocket_test_button = ttk.Button(test_frame, text="Test Voice", command=_run_pocket_test)
     pocket_test_button.grid(row=0, column=1, padx=5, pady=5)
-    ttk.Label(test_frame, text="Note: first synth loads the model in the worker (may take ~30 s). Custom cloned voices: place .safetensors/.wav in models\\pocket_voices\\").grid(
+    ttk.Label(test_frame, text="Note: ONNX streams audio chunk-by-chunk (first sound in <1 s once loaded; first ever synth loads the model, ~3 s). Custom cloned voices: place .safetensors/.wav in models\\pocket_voices\\").grid(
         row=1, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
 
