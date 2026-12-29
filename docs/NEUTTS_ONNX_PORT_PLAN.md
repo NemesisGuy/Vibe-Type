@@ -157,3 +157,10 @@ interface is custom.
   oracle. Known gaps: URL/electronic expansion, ISBN/long-code digit
   grouping, readable-caps dict (MATH), euro-cent conjunction detail.
   Fork `onnx-port` @ `d11bb00`. Phase 2 (backbone) not started.
+- 2026-12-29 (Phase 2 executed): backbone torch twin **verified vs native**
+  — prefill z SNR 36–40 dB, event logits 139–149 dB given identical z,
+  free-running generation identical step count/EOS with final-frame
+  corr 0.993. Includes MSVC-exact MT19937_64 replica (MSVC tempering
+  t=37 vs canonical t=14 — verified bit-exact). Fork `onnx-port` @
+  `e3edae3`. Remaining: Phase 3 ONNX export (prefill/step graphs + flow
+  head + voice encoder) and VibeType integration.
