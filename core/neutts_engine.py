@@ -176,12 +176,30 @@ def _check(lib, status):
         raise _STATUS_EXCEPTIONS.get(status, RuntimeError)(text)
 
 
+def _resolve_hf_token(hf_token=""):
+    """Config token first; fall back to the cached `hf auth login` token.
+
+    The config-stored token can go stale (rotated/expired on HF) while the
+    machine login still works — this keeps gated downloads working from the
+    Settings tab without forcing a re-paste.
+    """
+    token = (hf_token or "").strip()
+    if token:
+        return token
+    try:
+        from huggingface_hub import get_token
+        return get_token() or ""
+    except Exception:
+        return ""
+
+
 def _get_model(hf_token=""):
     """Open the model once (singleton). Raises with a clear gated-download hint."""
     global _model
     with _model_lock:
         if _model is not None:
             return _model
+        hf_token = _resolve_hf_token(hf_token)
         lib = _load_lib()
         if not neutts_models_ready():
             raise FileNotFoundError(
@@ -529,7 +547,7 @@ def download_neutts_models(progress_cb=None, hf_token="", include_encoder=False,
     import urllib.request
     import urllib.error
 
-    base = f"https://huggingface.co/{REPO_ID}/resolve/main/"
+    hf_token = _resolve_hf_token(hf_token)
     rev = revision or "0d00c58515ae2063ef41a9781a64005a0bab6ed0"
     base = f"https://huggingface.co/{REPO_ID}/resolve/{rev}/"
     files = [BACKBONE_FILE, DECODER_FILE] + ([ENCODER_FILE] if include_encoder else [])
