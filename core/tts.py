@@ -394,7 +394,15 @@ def _spawn_test_task(body, on_done=None):
     def runner():
         with tts_playback_lock:
             try:
+                # Test tasks run outside _tts_worker (which normally clears a
+                # stale interrupt flag). Without this, one Ctrl+Alt+I / double
+                # interrupt poisons every later test: speech aborts instantly
+                # with "playback interrupted" and no sound or error shown.
+                tts_interrupt_event.clear()
                 body()
+            except Exception as exc:
+                logger.error(f"TTS test failed: {exc}", exc_info=True)
+                _report_tts_error(f"Test voice failed: {exc}")
             finally:
                 if on_done:
                     try:

@@ -579,8 +579,12 @@ def build_neutts_tab(tab, window, *, neutts_enabled_var, neutts_voice_var, neutt
     def _run_test():
         orig_text = neutts_test_button.cget("text")
         neutts_test_button.configure(state="disabled", text="Testing...")
+        neutts_test_status_var.set(f"Testing '{neutts_voice_var.get()}'...")
         def _restore():
-            window.after(0, lambda: neutts_test_button.configure(state="normal", text=orig_text))
+            def _done():
+                neutts_test_button.configure(state="normal", text=orig_text)
+                neutts_test_status_var.set(f"Test finished ('{neutts_voice_var.get()}'). If you heard nothing, check the log: ~/.VibeType/logs/vibetype.log")
+            window.after(0, _done)
         test_neutts_voice(
             neutts_test_text_var.get(),
             {'voice': neutts_voice_var.get(), 'hf_token': neutts_hf_token_var.get().strip(),
@@ -591,8 +595,11 @@ def build_neutts_tab(tab, window, *, neutts_enabled_var, neutts_voice_var, neutt
 
     neutts_test_button = ttk.Button(test_frame, text="Test Voice", command=_run_test)
     neutts_test_button.grid(row=0, column=1, padx=5, pady=5)
-    ttk.Label(test_frame, text="Note: first synth loads the native engine (~1-3 s); after that, first audio is tens of milliseconds. Long text is split at sentences (engine caps ~30 s/call).").grid(
+    neutts_test_status_var = tk.StringVar(window, value="")
+    ttk.Label(test_frame, textvariable=neutts_test_status_var).grid(
         row=1, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+    ttk.Label(test_frame, text="Note: first synth loads the native engine (~1-3 s); after that, first audio is tens of milliseconds. Long text is split at sentences (engine caps ~30 s/call).").grid(
+        row=2, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
 
 def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocket_hf_token_var,

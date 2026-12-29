@@ -193,6 +193,31 @@ class TestSpeakNeuttsRouting(unittest.TestCase):
             tts._speak_neutts("hello there. second sentence.", self._config(), device_index=9)
         self.assertEqual(played, [(4800, 24000, 9)] * 2)
 
+    def test_test_button_clears_stale_interrupt(self):
+        # Regression: test tasks run outside _tts_worker (which clears the
+        # interrupt flag). A stale flag silently killed every Settings test.
+        played = []
+        done = []
+
+        def fake_synth(text, voice, hf_token="", language="en", seed=0):
+            return np.zeros(2400, dtype=np.float32), 24000
+
+        tts.tts_interrupt_event.set()  # stale interrupt from earlier double-click
+        with patch("core.neutts_engine.neutts_engine_ready", return_value=True), \
+             patch("core.neutts_engine.neutts_models_ready", return_value=True), \
+             patch("core.neutts_engine.synthesize", side_effect=fake_synth), \
+             patch.object(tts, "_play_samples_float", side_effect=lambda s, sr, device_index=None, label="": played.append(len(s))):
+            tts.test_neutts_voice("hello test.", {"voice": "amelia", "language": "en"},
+                                  device_index=9, on_done=lambda: done.append(1))
+            import time as _t
+            for _ in range(40):
+                if done:
+                    break
+                _t.sleep(0.1)
+        self.assertEqual(played, [2400])
+        self.assertEqual(done, [1])
+        self.assertFalse(tts.tts_interrupt_event.is_set())
+
     def test_engine_map_has_neutts(self):
         import inspect
         src = inspect.getsource(tts._tts_worker)
