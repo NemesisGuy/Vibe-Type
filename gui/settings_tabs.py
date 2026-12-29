@@ -387,6 +387,214 @@ def build_hardware_tab(tab, window, *, kokoro_execution_provider_var, piper_exec
     ttk.Label(hardware_frame, textvariable=_dl_status_var).grid(row=14, column=0, columnspan=2, sticky="w", padx=5, pady=2)
 
 
+def build_neutts_tab(tab, window, *, neutts_enabled_var, neutts_voice_var, neutts_hf_token_var,
+                     neutts_language_var, get_selected_device_index):
+    """NeuTTS Mini 1 tab: native GGUF CPU engine (no torch, no ONNX needed).
+
+    Model files are gated on Hugging Face (NeuTTS Open License 1.1): accept
+    the terms with your account, enter the read token, then download.
+    """
+    from core.tts import test_neutts_voice
+    from core.neutts_engine import (
+        BUILTIN_SPEAKERS, neutts_engine_ready, neutts_models_ready,
+        list_custom_voices,
+    )
+
+    frame = ttk.LabelFrame(tab, text="NeuTTS Mini 1 Settings (tiny CPU TTS, ~80 MB)", padding="10")
+    frame.grid(row=0, column=0, columnspan=2, sticky="ew", pady=5)
+    frame.columnconfigure(1, weight=1)
+    ttk.Checkbutton(frame, text="Use as active TTS engine", variable=neutts_enabled_var).grid(row=0, column=0, columnspan=2, sticky="w", padx=5)
+
+    def _all_voice_options():
+        customs = [v for v in list_custom_voices() if v not in BUILTIN_SPEAKERS]
+        options = list(BUILTIN_SPEAKERS) + customs
+        if neutts_voice_var.get() and neutts_voice_var.get() not in options:
+            options = [neutts_voice_var.get()] + options
+        return options
+
+    ttk.Label(frame, text="Voice:").grid(row=1, column=0, sticky="w", padx=5, pady=2)
+    voice_option_menu = ttk.OptionMenu(frame, neutts_voice_var, neutts_voice_var.get() or "amelia", *_all_voice_options())
+    voice_option_menu.grid(row=1, column=1, sticky="ew", padx=5)
+
+    def _refresh_voice_options(select=None):
+        options = _all_voice_options()
+        menu = voice_option_menu["menu"]
+        menu.delete(0, "end")
+        for opt in options:
+            menu.add_command(label=opt, command=lambda v=opt: neutts_voice_var.set(v))
+        if select and select in options:
+            neutts_voice_var.set(select)
+        elif neutts_voice_var.get() not in options:
+            neutts_voice_var.set(options[0])
+
+    def _delete_voice():
+        selected = neutts_voice_var.get().strip()
+        if not selected:
+            return
+        if selected in BUILTIN_SPEAKERS:
+            status_var.set(f"'{selected}' is a builtin voice and cannot be deleted.")
+            return
+        if not messagebox.askyesno(
+            "Delete voice?",
+            f"Delete custom voice '{selected}'? This removes its files from models\\neutts_voices\\.",
+        ):
+            return
+        try:
+            from core.neutts_engine import delete_voice
+            delete_voice(selected)
+        except Exception as e:
+            status_var.set(f"Delete failed: {e}")
+            return
+        _refresh_voice_options(select="amelia")
+        status_var.set(f"Deleted custom voice '{selected}'.")
+
+    def _delete_voice_btn():
+        _delete_voice()
+
+    ttk.Button(frame, text="Delete custom voice", command=_delete_voice_btn).grid(row=1, column=2, sticky="w", padx=5)
+
+    ttk.Label(frame, text="Language:").grid(row=2, column=0, sticky="w", padx=5, pady=2)
+    ttk.OptionMenu(frame, neutts_language_var, neutts_language_var.get() or "en",
+                   "en", "en-GB", "de", "es", "fr", "it", "pt", "ko", "zh", "ja").grid(row=2, column=1, sticky="ew", padx=5)
+
+    ttk.Label(frame, text="HF Token (gated model):").grid(row=3, column=0, sticky="w", padx=5, pady=2)
+    ttk.Entry(frame, textvariable=neutts_hf_token_var, show="*").grid(row=3, column=1, sticky="ew", padx=5)
+    ttk.Label(frame, text="First accept the licence at huggingface.co/neuphonic/neutts-mini-1 with your account (401 = not yet accepted), then paste a read token.").grid(row=4, column=0, columnspan=3, sticky="w", padx=5, pady=2)
+
+    if neutts_engine_ready() and neutts_models_ready():
+        _env_initial = "Engine + model: ready (native GGUF CPU, no torch)"
+    elif neutts_engine_ready():
+        _env_initial = "Engine ready; model not downloaded yet"
+    else:
+        _env_initial = "Engine not installed (pip install neutts)"
+    status_var = tk.StringVar(window, value=_env_initial)
+    ttk.Label(frame, textvariable=status_var).grid(row=5, column=0, columnspan=3, sticky="w", padx=5, pady=2)
+
+    def _download(include_encoder):
+        btn.configure(state="disabled", text="Downloading...")
+        def _progress(done, total):
+            def _show():
+                if total:
+                    status_var.set(f"Downloading NeuTTS Mini 1... {done // (1024*1024)} MB")
+            window.after(0, _show)
+        def _worker():
+            try:
+                from core.neutts_engine import download_neutts_models
+                download_neutts_models(_progress, hf_token=neutts_hf_token_var.get().strip(),
+                                       include_encoder=include_encoder)
+                message = ("Model + encoder: ready" if include_encoder
+                           else "Model: ready (download the encoder only to clone voices)")
+            except Exception as e:
+                message = f"Download failed: {e}"
+            def _done():
+                btn.configure(state="normal", text="Download NeuTTS Mini 1 (~80 MB)")
+                status_var.set(message)
+            window.after(0, _done)
+        threading.Thread(target=_worker, daemon=True).start()
+
+    btn = ttk.Button(frame, text="Download NeuTTS Mini 1 (~80 MB)", command=lambda: _download(False))
+    btn.grid(row=6, column=1, sticky="w", padx=5, pady=5)
+    ttk.Button(frame, text="Download cloning encoder (~50 MB)", command=lambda: _download(True)).grid(row=6, column=2, sticky="w", padx=5, pady=5)
+
+    # --- Create a cloned voice (needs a .wav + its exact transcript) ---
+    ttk.Label(frame, text="Clone from sample (.wav + transcript):").grid(row=7, column=0, sticky="w", padx=5, pady=(8, 2))
+    sample_var = tk.StringVar(window, value="")
+    ttk.Entry(frame, textvariable=sample_var).grid(row=7, column=1, sticky="ew", padx=5, pady=(8, 2))
+    ttk.Label(frame, text="Transcript (exact words):").grid(row=8, column=0, sticky="w", padx=5, pady=2)
+    transcript_var = tk.StringVar(window, value="")
+    ttk.Entry(frame, textvariable=transcript_var).grid(row=8, column=1, sticky="ew", padx=5, pady=2)
+    ttk.Label(frame, text="New voice name:").grid(row=9, column=0, sticky="w", padx=5, pady=2)
+    clone_name_var = tk.StringVar(window, value="")
+    ttk.Entry(frame, textvariable=clone_name_var).grid(row=9, column=1, sticky="ew", padx=5, pady=2)
+    clone_status_var = tk.StringVar(window, value="Use 5-8 seconds of clean speech and type exactly what is said. Needs the cloning encoder above.")
+
+    def _browse_sample():
+        chosen = filedialog.askopenfilename(
+            title="Pick a voice sample",
+            filetypes=[("Audio", "*.wav *.mp3 *.flac *.ogg"), ("WAV", "*.wav"), ("All files", "*.*")],
+        )
+        if chosen:
+            sample_var.set(chosen)
+            if not clone_name_var.get().strip():
+                clone_name_var.set(os.path.splitext(os.path.basename(chosen))[0])
+
+    def _run_clone():
+        from core.neutts_engine import create_voice_embedding, normalize_neutts_voice_name, neutts_voices_dir
+        sample = sample_var.get().strip()
+        transcript = transcript_var.get().strip()
+        if not sample:
+            clone_status_var.set("Pick an audio sample first (Browse...).")
+            return
+        if not transcript:
+            clone_status_var.set("Type the transcript: NeuTTS cloning needs the exact words said.")
+            return
+        name = clone_name_var.get().strip() or os.path.splitext(os.path.basename(sample))[0]
+        try:
+            normalized = normalize_neutts_voice_name(name)
+        except ValueError as e:
+            clone_status_var.set(str(e))
+            return
+        dest = os.path.join(neutts_voices_dir(), normalized + ".mtv")
+        if os.path.exists(dest) and not messagebox.askyesno(
+            "Overwrite voice?", f"A voice named '{normalized}' already exists. Overwrite it?"
+        ):
+            return
+        create_btn.configure(state="disabled", text="Cloning...")
+        clone_status_var.set(f"Cloning '{normalized}' (encoding voice)...")
+
+        def _worker():
+            try:
+                create_voice_embedding(
+                    sample, name, transcript,
+                    hf_token=neutts_hf_token_var.get().strip(),
+                    language=neutts_language_var.get() or "en",
+                    overwrite=True,
+                )
+                message = f"Created voice '{normalized}' — selected in the Voice dropdown."
+            except Exception as e:
+                message = f"Clone failed: {e}"
+
+            def _done():
+                create_btn.configure(state="normal", text="Create embedding")
+                clone_status_var.set(message)
+                if message.startswith("Created voice"):
+                    _refresh_voice_options(select=normalized)
+            window.after(0, _done)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    btn_row = ttk.Frame(frame)
+    btn_row.grid(row=10, column=1, sticky="w", padx=5, pady=2)
+    ttk.Button(btn_row, text="Browse...", command=_browse_sample).pack(side="left", padx=(0, 5))
+    create_btn = ttk.Button(btn_row, text="Create embedding", command=_run_clone)
+    create_btn.pack(side="left")
+    ttk.Label(frame, textvariable=clone_status_var).grid(row=11, column=0, columnspan=3, sticky="w", padx=5, pady=2)
+
+    test_frame = ttk.LabelFrame(tab, text="Test NeuTTS Voice", padding="10")
+    test_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=5)
+    test_frame.columnconfigure(0, weight=1)
+    neutts_test_text_var = tk.StringVar(window, value="This is a NeuTTS Mini 1 test.")
+    ttk.Entry(test_frame, textvariable=neutts_test_text_var).grid(row=0, column=0, sticky="ew", padx=5, pady=5)
+
+    def _run_test():
+        orig_text = neutts_test_button.cget("text")
+        neutts_test_button.configure(state="disabled", text="Testing...")
+        def _restore():
+            window.after(0, lambda: neutts_test_button.configure(state="normal", text=orig_text))
+        test_neutts_voice(
+            neutts_test_text_var.get(),
+            {'voice': neutts_voice_var.get(), 'hf_token': neutts_hf_token_var.get().strip(),
+             'language': neutts_language_var.get()},
+            device_index=get_selected_device_index(),
+            on_done=_restore,
+        )
+
+    neutts_test_button = ttk.Button(test_frame, text="Test Voice", command=_run_test)
+    neutts_test_button.grid(row=0, column=1, padx=5, pady=5)
+    ttk.Label(test_frame, text="Note: first synth loads the native engine (~1-3 s); after that, first audio is tens of milliseconds. Long text is split at sentences (engine caps ~30 s/call).").grid(
+        row=1, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+
+
 def build_pocket_tab(tab, window, *, pocket_enabled_var, pocket_voice_var, pocket_hf_token_var,
                      pocket_streaming_var=None, get_selected_device_index):
     """Pocket TTS tab: ONNX bundle (preferred, in-process) with .venv_pocket worker fallback."""

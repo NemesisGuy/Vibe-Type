@@ -128,7 +128,8 @@ def load_config():
                 "num_thread": 6,
                 "onnx_int8": False
             },
-            "Pocket TTS": {"enabled": False, "voice": "alba", "hf_token": "", "language": "en", "streaming": True}
+            "Pocket TTS": {"enabled": False, "voice": "alba", "hf_token": "", "language": "en", "streaming": True},
+            "NeuTTS Mini 1": {"enabled": False, "voice": "amelia", "hf_token": "", "language": "en", "seed": 0}
         },
 
         # Prompt texts live under ai_providers.Ollama.prompts (edited in

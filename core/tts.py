@@ -845,6 +845,88 @@ def _speak_piper(text: str, config: dict, device_index: int = None):
     except Exception as e:
         logger.error(f"An unexpected error occurred with Piper TTS: {e}")
 
+def _speak_neutts(text: str, config: dict, device_index: int = None):
+    """Speak via NeuTTS Mini 1 (native GGUF CPU engine, no torch).
+
+    Streams chunks as generated (Mini 1's first audio is ~tens of ms);
+    falls back to batch synthesis if the stream path fails before audio.
+    Text is capped at ~30s per call by the engine, so long text is split
+    at sentence boundaries.
+    """
+    neutts_config = config.get('tts_providers', {}).get('NeuTTS Mini 1', {})
+    if not neutts_config.get('enabled'):
+        logger.error("NeuTTS Mini 1 is disabled in the current configuration.")
+        return
+    voice = neutts_config.get('voice', 'amelia')
+    hf_token = neutts_config.get('hf_token', '')
+    language = neutts_config.get('language', 'en')
+    seed = neutts_config.get('seed', 0)
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError):
+        seed = 0
+    t0 = time.perf_counter()
+    try:
+        from core import neutts_engine as _ne
+        if not _ne.neutts_engine_ready():
+            logger.error("NeuTTS engine not installed (pip install neutts>=2).")
+            return
+        if not _ne.neutts_models_ready():
+            logger.error(
+                "NeuTTS Mini 1 model not downloaded. Accept the licence at "
+                "https://huggingface.co/neuphonic/neutts-mini-1 with your HF account, "
+                "then download from Settings > NeuTTS."
+            )
+            return
+        sentences = re.split(r'(?<=[.!?…])\s+|\n+', text.strip())
+        sentences = [s.strip() for s in sentences if s and s.strip()] or [text]
+        played_any = False
+        for sentence in sentences:
+            if tts_interrupt_event.is_set():
+                logger.info("NeuTTS playback interrupted.")
+                break
+            try:
+                last_samples = None
+                last_sr = 24000
+                for chunk, sr in _ne.synthesize_stream(
+                    sentence, voice, hf_token=hf_token, language=language, seed=seed,
+                    on_chunk=lambda: tts_interrupt_event.is_set(),
+                ):
+                    if not played_any:
+                        age = _consume_dictation_stop_age()
+                        since = f" ({age:.2f}s since dictation stop)" if age is not None else ""
+                        logger.info(f"NeuTTS Mini 1 first audio in {time.perf_counter() - t0:.2f}s{since}")
+                        played_any = True
+                    _play_samples_float(chunk, sr, device_index=device_index, label="NeuTTS Mini 1")
+                    last_samples, last_sr = chunk, sr
+                if last_samples is None:
+                    # Stream produced nothing (engine quirk): batch fallback.
+                    samples, sr = _ne.synthesize(sentence, voice, hf_token=hf_token,
+                                                 language=language, seed=seed)
+                    if len(samples):
+                        _play_samples_float(samples, sr, device_index=device_index, label="NeuTTS Mini 1")
+                        played_any = True
+            except Exception as exc:
+                if played_any:
+                    logger.warning("NeuTTS sentence failed mid-playback (%s); continuing.", exc)
+                else:
+                    raise
+        if played_any:
+            logger.info(f"NeuTTS Mini 1 done in {time.perf_counter() - t0:.2f}s")
+    except Exception as exc:
+        logger.error("NeuTTS Mini 1 failure: %s", exc)
+
+
+def test_neutts_voice(text: str, neutts_config: dict, device_index: int = None, on_done=None):
+    """Test NeuTTS Mini 1 settings (Settings test button)."""
+    def task():
+        config = load_config()
+        config.setdefault('tts_providers', {}).setdefault('NeuTTS Mini 1', {}).update(neutts_config)
+        config['tts_providers']['NeuTTS Mini 1']['enabled'] = True
+        _speak_neutts(text, config, device_index=device_index)
+    _spawn_test_task(task, on_done)
+
+
 def extract_quoted_text(text: str) -> str:
     match = re.search(r'"([^"]+)"|\'([^\']+)\'', text)
     if match:
@@ -972,7 +1054,8 @@ def _tts_worker():
                     'Kokoro TTS': _speak_kokoro,
                     'Piper TTS': _speak_piper,
                     'ZipVoice TTS': _speak_zipvoice,
-                    'Pocket TTS': _speak_pocket
+                    'Pocket TTS': _speak_pocket,
+                    'NeuTTS Mini 1': _speak_neutts
                 }
 
                 speak_function = engine_map.get(provider)
