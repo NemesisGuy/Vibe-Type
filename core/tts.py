@@ -895,16 +895,18 @@ def _speak_neutts(text: str, config: dict, device_index: int = None):
     t0 = time.perf_counter()
     try:
         from core import neutts_engine as _ne
-        if not _ne.neutts_engine_ready():
-            logger.error("NeuTTS engine not installed (pip install neutts>=2).")
-            return
-        if not _ne.neutts_models_ready():
-            logger.error(
-                "NeuTTS Mini 1 model not downloaded. Accept the licence at "
-                "https://huggingface.co/neuphonic/neutts-mini-1 with your HF account, "
-                "then download from Settings > NeuTTS."
-            )
-            return
+        from core import neutts_onnx_engine as _noe
+        if not _noe.neutts_onnx_available():
+            if not _ne.neutts_engine_ready():
+                logger.error("NeuTTS engine not installed (pip install neutts>=2).")
+                return
+            if not _ne.neutts_models_ready():
+                logger.error(
+                    "NeuTTS Mini 1 model not downloaded. Accept the licence at "
+                    "https://huggingface.co/neuphonic/neutts-mini-1 with your HF account, "
+                    "then download from Settings > NeuTTS."
+                )
+                return
         sentences = re.split(r'(?<=[.!?…])\s+|\n+', text.strip())
         sentences = [s.strip() for s in sentences if s and s.strip()] or [text]
         played_any = False
@@ -919,9 +921,35 @@ def _speak_neutts(text: str, config: dict, device_index: int = None):
                 # ~0.4s of gaps each — making speech slow and choppy.)
                 # Mini 1 synth is ~10x realtime, so first-audio latency is
                 # still well under a second.
-                samples, sr = _ne.synthesize(
-                    sentence, voice, hf_token=hf_token, language=language, seed=seed,
-                )
+                # Engine preference: native GGUF (fastest) by default; ONNX
+                # bundle when configured (prefer_onnx) or native unavailable.
+                # (ONNX step graph is ~10-25x slower than native today due to
+                # per-step KV state copies; kept for packaging portability.)
+                samples = None
+                sr = 24000
+                prefer_onnx = bool(neutts_config.get('prefer_onnx', False))
+                try:
+                    from core import neutts_onnx_engine as _noe
+                    if _noe.neutts_onnx_available() and (
+                            prefer_onnx or not _ne.neutts_engine_ready()
+                            or not _ne.neutts_models_ready()):
+                        units = sentence.split()
+                        samples, sr = _noe.synthesize_voice(
+                            units, voice, seed=seed, language=language)
+                        if not len(samples):
+                            samples = None
+                except Exception as exc:
+                    logger.warning("NeuTTS ONNX synth failed (%s); falling back to native.", exc)
+                    samples = None
+                if samples is None:
+                    if not _ne.neutts_engine_ready() or not _ne.neutts_models_ready():
+                        logger.error(
+                            "NeuTTS ONNX bundle missing and native engine unavailable. "
+                            "Download from Settings > NeuTTS.")
+                        return
+                    samples, sr = _ne.synthesize(
+                        sentence, voice, hf_token=hf_token, language=language, seed=seed,
+                    )
                 if not len(samples):
                     logger.warning("NeuTTS produced no audio for a sentence; skipping.")
                     continue
