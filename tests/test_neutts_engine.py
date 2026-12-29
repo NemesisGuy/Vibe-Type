@@ -176,19 +176,22 @@ class TestSpeakNeuttsRouting(unittest.TestCase):
         with patch("core.neutts_engine.neutts_engine_ready", return_value=False):
             tts._speak_neutts("hello", self._config(), device_index=9)  # must not raise
 
-    def test_stream_plays_chunks(self):
+    def test_batch_plays_whole_sentence(self):
+        # Regression: playing each tiny stream chunk through its own
+        # OutputStream restarted the device per chunk (slow/choppy GUI speech).
+        # _speak_neutts must batch-synthesize per sentence and play once.
         played = []
 
-        def fake_stream(text, voice, hf_token="", language="en", seed=0, on_chunk=None):
-            yield np.zeros(2400, dtype=np.float32), 24000
-            yield np.zeros(2400, dtype=np.float32), 24000
+        def fake_synth(text, voice, hf_token="", language="en", seed=0):
+            return np.zeros(4800, dtype=np.float32), 24000
 
         with patch("core.neutts_engine.neutts_engine_ready", return_value=True), \
              patch("core.neutts_engine.neutts_models_ready", return_value=True), \
-             patch("core.neutts_engine.synthesize_stream", side_effect=fake_stream), \
+             patch("core.neutts_engine.synthesize", side_effect=fake_synth), \
+             patch("core.neutts_engine.synthesize_stream", side_effect=AssertionError("stream path must not be used for playback")), \
              patch.object(tts, "_play_samples_float", side_effect=lambda s, sr, device_index=None, label="": played.append((len(s), sr, device_index))):
             tts._speak_neutts("hello there. second sentence.", self._config(), device_index=9)
-        self.assertEqual(played, [(2400, 24000, 9)] * 4)
+        self.assertEqual(played, [(4800, 24000, 9)] * 2)
 
     def test_engine_map_has_neutts(self):
         import inspect

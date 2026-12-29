@@ -845,6 +845,25 @@ def _speak_piper(text: str, config: dict, device_index: int = None):
     except Exception as e:
         logger.error(f"An unexpected error occurred with Piper TTS: {e}")
 
+def _report_tts_error(message):
+    """Surface a TTS failure where the user can see it (status line/toast).
+
+    TTS runs on a background thread with no GUI handle in core/, so besides
+    logging we try the registered status callback (tray/status overlay) and
+    a Windows toast. Failures here must never raise.
+    """
+    try:
+        from core.app_state import _update_status
+        _update_status(f"Error: {message}")
+    except Exception:
+        pass
+    try:
+        from plyer import notification
+        notification.notify(title="VibeType TTS error", message=str(message)[:200], timeout=8)
+    except Exception:
+        pass
+
+
 def _speak_neutts(text: str, config: dict, device_index: int = None):
     """Speak via NeuTTS Mini 1 (native GGUF CPU engine, no torch).
 
@@ -886,26 +905,24 @@ def _speak_neutts(text: str, config: dict, device_index: int = None):
                 logger.info("NeuTTS playback interrupted.")
                 break
             try:
-                last_samples = None
-                last_sr = 24000
-                for chunk, sr in _ne.synthesize_stream(
+                # Batch-synthesize the whole sentence, THEN play it as one
+                # continuous stream. (Playing each tiny stream chunk through
+                # its own OutputStream restarted the device per chunk —
+                # ~0.4s of gaps each — making speech slow and choppy.)
+                # Mini 1 synth is ~10x realtime, so first-audio latency is
+                # still well under a second.
+                samples, sr = _ne.synthesize(
                     sentence, voice, hf_token=hf_token, language=language, seed=seed,
-                    on_chunk=lambda: tts_interrupt_event.is_set(),
-                ):
-                    if not played_any:
-                        age = _consume_dictation_stop_age()
-                        since = f" ({age:.2f}s since dictation stop)" if age is not None else ""
-                        logger.info(f"NeuTTS Mini 1 first audio in {time.perf_counter() - t0:.2f}s{since}")
-                        played_any = True
-                    _play_samples_float(chunk, sr, device_index=device_index, label="NeuTTS Mini 1")
-                    last_samples, last_sr = chunk, sr
-                if last_samples is None:
-                    # Stream produced nothing (engine quirk): batch fallback.
-                    samples, sr = _ne.synthesize(sentence, voice, hf_token=hf_token,
-                                                 language=language, seed=seed)
-                    if len(samples):
-                        _play_samples_float(samples, sr, device_index=device_index, label="NeuTTS Mini 1")
-                        played_any = True
+                )
+                if not len(samples):
+                    logger.warning("NeuTTS produced no audio for a sentence; skipping.")
+                    continue
+                if not played_any:
+                    age = _consume_dictation_stop_age()
+                    since = f" ({age:.2f}s since dictation stop)" if age is not None else ""
+                    logger.info(f"NeuTTS Mini 1 first audio in {time.perf_counter() - t0:.2f}s{since}")
+                    played_any = True
+                _play_samples_float(samples, sr, device_index=device_index, label="NeuTTS Mini 1")
             except Exception as exc:
                 if played_any:
                     logger.warning("NeuTTS sentence failed mid-playback (%s); continuing.", exc)
@@ -915,6 +932,7 @@ def _speak_neutts(text: str, config: dict, device_index: int = None):
             logger.info(f"NeuTTS Mini 1 done in {time.perf_counter() - t0:.2f}s")
     except Exception as exc:
         logger.error("NeuTTS Mini 1 failure: %s", exc)
+        _report_tts_error(f"NeuTTS Mini 1 failed: {exc}")
 
 
 def test_neutts_voice(text: str, neutts_config: dict, device_index: int = None, on_done=None):
