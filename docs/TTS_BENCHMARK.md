@@ -2,42 +2,42 @@
 
 Synthesis speed/memory only — **not** a quality comparison (listen to both).
 Machine: 12 logical CPUs, Windows, engines at defaults (Pocket: INT8 ONNX, alba, temp 0.7; NeuTTS: Q8_0 GGUF, amelia, seed 0).
-Each engine measured in a fresh subprocess (cold load). RTF = synth wall time / audio seconds (lower is faster; <1.0 = faster than realtime).
+Each engine measured in a fresh subprocess (cold load). RTF = synth wall time / audio seconds (lower is faster; <1.0 = faster than realtime). Memory = process peak working set (psutil; includes Python + imported libs, same baseline for both).
 
 | Metric | Pocket TTS (ONNX) | NeuTTS Mini 1 (native) |
 |---|---|---|
-| Model load (cold) | 2.87 s | 0.52 s |
-| Peak working set | - MB | - MB |
+| Model load (cold) | 2.87 s | 0.62 s |
+| Peak working set (incl. Python) | 787 MB | 317 MB |
 
-## Short text (4.0s audio)
-
-| Metric | Pocket TTS (ONNX) | NeuTTS Mini 1 (native) |
-|---|---|---|
-| First audio (streaming, warm) | 0.15 s | 0.08 s |
-| Batch synth (median) | 1.65 s | 0.49 s |
-| Batch RTF | 0.412 | 0.114 |
-| Streaming RTF | 0.765 | 0.111 |
-| Pocket grouped first group (1 sentence) | 1.52 s for 3.7 s audio | — |
-
-## Medium text (14.8s audio)
+## Short text (3.6s audio)
 
 | Metric | Pocket TTS (ONNX) | NeuTTS Mini 1 (native) |
 |---|---|---|
-| First audio (streaming, warm) | 0.14 s | 0.20 s |
-| Batch synth (median) | 6.86 s | 2.32 s |
-| Batch RTF | 0.535 | 0.138 |
-| Streaming RTF | 0.576 | 0.224 |
-| Pocket grouped first group (1 sentence) | 1.59 s for 3.4 s audio | — |
+| First audio (streaming, warm) | 0.17 s | 0.07 s |
+| Batch synth (median) | 1.82 s | 0.57 s |
+| Batch RTF | 0.481 | 0.134 |
+| Streaming RTF | 0.773 | 0.105 |
+| Pocket grouped first group (1 sentence) | 2.57 s for 3.8 s audio | — |
 
-## Long text (29.36s audio)
+## Medium text (14.0s audio)
 
 | Metric | Pocket TTS (ONNX) | NeuTTS Mini 1 (native) |
 |---|---|---|
-| First audio (streaming, warm) | 0.21 s | 0.22 s |
-| Batch synth (median) | 15.89 s | 4.48 s |
-| Batch RTF | 0.541 | 0.151 |
-| Streaming RTF | 0.561 | 0.133 |
-| Pocket grouped first group (1 sentence) | 1.85 s for 3.6 s audio | — |
+| First audio (streaming, warm) | 0.15 s | 0.31 s |
+| Batch synth (median) | 7.49 s | 1.74 s |
+| Batch RTF | 0.781 | 0.103 |
+| Streaming RTF | 0.687 | 0.168 |
+| Pocket grouped first group (1 sentence) | 2.01 s for 3.4 s audio | — |
+
+## Long text (30.08s audio)
+
+| Metric | Pocket TTS (ONNX) | NeuTTS Mini 1 (native) |
+|---|---|---|
+| First audio (streaming, warm) | 0.19 s | 0.16 s |
+| Batch synth (median) | 15.37 s | 3.95 s |
+| Batch RTF | 0.511 | 0.133 |
+| Streaming RTF | 1.114 | 0.138 |
+| Pocket grouped first group (1 sentence) | 2.03 s for 3.9 s audio | — |
 
 ## Notes
 
@@ -52,77 +52,77 @@ Each engine measured in a fresh subprocess (cold load). RTF = synth wall time / 
     "cpu_count": 12,
     "texts": {
       "short": {
-        "stream_first_chunk_s": 0.154,
-        "stream_total_s": 2.632,
-        "stream_audio_s": 3.44,
-        "stream_rtf": 0.765,
-        "batch_median_s": 1.647,
-        "batch_audio_s": 4.0,
-        "batch_rtf": 0.412,
-        "grouped_first_group_s": 1.525,
-        "grouped_first_audio_s": 3.68
+        "stream_first_chunk_s": 0.173,
+        "stream_total_s": 2.97,
+        "stream_audio_s": 3.84,
+        "stream_rtf": 0.773,
+        "batch_median_s": 1.825,
+        "batch_audio_s": 3.6,
+        "batch_rtf": 0.481,
+        "grouped_first_group_s": 2.566,
+        "grouped_first_audio_s": 3.84
       },
       "medium": {
-        "stream_first_chunk_s": 0.14,
-        "stream_total_s": 8.114,
+        "stream_first_chunk_s": 0.149,
+        "stream_total_s": 9.674,
         "stream_audio_s": 14.08,
-        "stream_rtf": 0.576,
-        "batch_median_s": 6.858,
-        "batch_audio_s": 14.8,
-        "batch_rtf": 0.535,
-        "grouped_first_group_s": 1.588,
+        "stream_rtf": 0.687,
+        "batch_median_s": 7.488,
+        "batch_audio_s": 14.0,
+        "batch_rtf": 0.781,
+        "grouped_first_group_s": 2.006,
         "grouped_first_audio_s": 3.36
       },
       "long": {
-        "stream_first_chunk_s": 0.213,
-        "stream_total_s": 17.224,
-        "stream_audio_s": 30.72,
-        "stream_rtf": 0.561,
-        "batch_median_s": 15.887,
-        "batch_audio_s": 29.36,
-        "batch_rtf": 0.541,
-        "grouped_first_group_s": 1.853,
-        "grouped_first_audio_s": 3.6
+        "stream_first_chunk_s": 0.192,
+        "stream_total_s": 33.965,
+        "stream_audio_s": 30.48,
+        "stream_rtf": 1.114,
+        "batch_median_s": 15.372,
+        "batch_audio_s": 30.08,
+        "batch_rtf": 0.511,
+        "grouped_first_group_s": 2.032,
+        "grouped_first_audio_s": 3.92
       }
     },
-    "load_s": 2.872,
-    "peak_working_set_mb": null
+    "load_s": 2.869,
+    "peak_working_set_mb": 787.2
   },
   "neutts": {
     "engine": "neutts",
     "cpu_count": 12,
     "texts": {
       "short": {
-        "stream_first_chunk_s": 0.08,
-        "stream_total_s": 0.476,
+        "stream_first_chunk_s": 0.075,
+        "stream_total_s": 0.451,
         "stream_audio_s": 4.28,
-        "stream_rtf": 0.111,
-        "batch_median_s": 0.489,
+        "stream_rtf": 0.105,
+        "batch_median_s": 0.573,
         "batch_audio_s": 4.28,
-        "batch_rtf": 0.114
+        "batch_rtf": 0.134
       },
       "medium": {
-        "stream_first_chunk_s": 0.198,
-        "stream_total_s": 3.769,
+        "stream_first_chunk_s": 0.307,
+        "stream_total_s": 2.834,
         "stream_audio_s": 16.84,
-        "stream_rtf": 0.224,
-        "batch_median_s": 2.322,
+        "stream_rtf": 0.168,
+        "batch_median_s": 1.741,
         "batch_audio_s": 16.84,
-        "batch_rtf": 0.138
+        "batch_rtf": 0.103
       },
       "long": {
-        "stream_first_chunk_s": 0.219,
-        "stream_total_s": 3.963,
+        "stream_first_chunk_s": 0.162,
+        "stream_total_s": 4.112,
         "stream_audio_s": 29.72,
-        "stream_rtf": 0.133,
-        "batch_median_s": 4.482,
+        "stream_rtf": 0.138,
+        "batch_median_s": 3.948,
         "batch_audio_s": 29.72,
-        "batch_rtf": 0.151
+        "batch_rtf": 0.133
       }
     },
-    "load_s": 0.129,
-    "model_open_s": 0.388,
-    "peak_working_set_mb": null
+    "load_s": 0.175,
+    "model_open_s": 0.442,
+    "peak_working_set_mb": 317.1
   }
 }
 ```

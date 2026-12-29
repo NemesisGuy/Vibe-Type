@@ -208,3 +208,6 @@ zipvoice_tts/profiles/
 # PyInstaller build output
 dist/
 build/
+
+# Benchmark quality samples (local listening tests only; never tracked)
+bench_outputs/

@@ -47,24 +47,15 @@ REPEATS = {"short": 3, "medium": 3, "long": 1}
 
 
 def peak_working_set_mb():
+    """Peak working set via psutil (ctypes PROCESS_MEMORY_COUNTERS proved
+    unreliable in this shell — GetProcessMemoryInfo returned False)."""
     try:
-        import ctypes
-
-        class PMC(ctypes.Structure):
-            _fields_ = [
-                ("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong),
-                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
-                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
-            ]
-
-        counters = PMC()
-        counters.cb = ctypes.sizeof(PMC)
-        ok = ctypes.windll.psapi.GetProcessMemoryInfo(
-            ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
-        )
-        return round(counters.PeakWorkingSetSize / 1048576, 1) if ok else None
+        import psutil
+        info = psutil.Process().memory_info()
+        peak = getattr(info, "peak_wset", None)
+        if peak:
+            return round(peak / 1048576, 1)
+        return round(info.rss / 1048576, 1)
     except Exception:
         return None
 
@@ -212,12 +203,13 @@ def main():
         f"Machine: {pocket.get('cpu_count')} logical CPUs, Windows, engines at defaults "
         "(Pocket: INT8 ONNX, alba, temp 0.7; NeuTTS: Q8_0 GGUF, amelia, seed 0).",
         "Each engine measured in a fresh subprocess (cold load). RTF = synth wall time / audio seconds "
-        "(lower is faster; <1.0 = faster than realtime).",
+        "(lower is faster; <1.0 = faster than realtime). Memory = process peak working set "
+        "(psutil; includes Python + imported libs, same baseline for both).",
         "",
         "| Metric | Pocket TTS (ONNX) | NeuTTS Mini 1 (native) |",
         "|---|---|---|",
         f"| Model load (cold) | {_fmt(pocket['load_s'], 2)} s | {_fmt(neutts['load_s'] + neutts.get('model_open_s', 0), 2)} s |",
-        f"| Peak working set | {_fmt(pocket['peak_working_set_mb'], 0)} MB | {_fmt(neutts['peak_working_set_mb'], 0)} MB |",
+        f"| Peak working set (incl. Python) | {_fmt(pocket['peak_working_set_mb'], 0)} MB | {_fmt(neutts['peak_working_set_mb'], 0)} MB |",
         "",
     ]
     for text_name in ("short", "medium", "long"):
@@ -246,6 +238,8 @@ def main():
         "- Pocket batch uses ONNX Runtime with fixed-size KV state (see core/pocket_onnx_runtime.py); "
         "streaming first chunk is its latency strength, grouped mode trades a slower first group for gapless playback.",
         "- Raw JSON results are reproducible by re-running `scripts/bench_pocket_vs_neutts.py`.",
+        "- Quality listening samples (matched sentences, both engines + clones) are generated on demand by "
+        "`scripts/bench_quality_samples.py` into the gitignored `bench_outputs/` folder.",
         "",
         "```json",
         json.dumps({"pocket": pocket, "neutts": neutts}, indent=2),
