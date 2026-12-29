@@ -164,3 +164,14 @@ interface is custom.
   t=37 vs canonical t=14 — verified bit-exact). Fork `onnx-port` @
   `e3edae3`. Remaining: Phase 3 ONNX export (prefill/step graphs + flow
   head + voice encoder) and VibeType integration.
+- 2026-12-29 (Phase 3 executed): **full ONNX NeuTTS working end-to-end in
+  VibeType.** Voice encoder verified (corr 0.989 vs native). Graphs exported
+  (step cap1024 + batch prefill seq512 + flow/event heads + decoder +
+  encoder), INT8-quantized where CPU EP supports it (conv graphs stay fp32 —
+  ConvInteger unsupported). Runtime driver (prefill→ref-gap→grammar step
+  loop→decode) ASR-verified identical words vs native. Native remains the
+  default (ONNX step graph ~10-25× slower today: per-step KV copies);
+  `prefer_onnx` config opts in. VibeType `fad9a6b`, fork `438a58e`.
+  Open follow-ups: ONNX speed (state-copy overhead), clone-time timing
+  alignment (`voice_make` port), INT8 conv quantization via QOperator,
+  bundle download UX in Settings.
