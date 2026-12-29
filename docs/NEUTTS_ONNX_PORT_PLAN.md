@@ -175,3 +175,8 @@ interface is custom.
   Open follow-ups: ONNX speed (state-copy overhead), clone-time timing
   alignment (`voice_make` port), INT8 conv quantization via QOperator,
   bundle download UX in Settings.
+- 2026-12-29 (upstream PR): clean `onnx-mini-backend` branch off upstream
+  main 2.0.1 submitted as **neuphonic/neutts#147** — additive only
+  (`neutts/onnx_mini.py` + runtime/frontend/tables, `tools/export_onnx.py`
+  + exporter twins, tests, README; zero `runtime/` changes). Speed-pass
+  explicitly deferred (faithfulness first; native remains default).
