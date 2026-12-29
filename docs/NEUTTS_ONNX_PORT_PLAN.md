@@ -135,3 +135,11 @@ interface is custom.
   `pip install neutts>=2`). ONNX port documented here; **not started**.
   Revisit only if PyInstaller bundling of the DLL proves painful in practice
   or a community ONNX export appears (check HF `neutts-mini-1` quantizations).
+- 2026-12-29 (later): **Phase 0 spike executed** at user's request in fork
+  `NemesisGuy/neutts` branch `onnx-port` — see `ONNX_PORT_SPIKE.md` there and
+  `docs/PHASE0_INVENTORY.md` here. Verdict: feasible but large (custom
+  `minitts` arch, 8,697 lines of core C++ runtime + 9-language text frontend
+  to re-implement). Recommended order if proceeding: decoder ONNX first
+  (hybrid with native backbone), English-only frontend, backbone last.
+  **Not proceeding to Phase 1 without explicit go-ahead** — expected cost
+  1–2 weeks for full port vs today's working native engine.
