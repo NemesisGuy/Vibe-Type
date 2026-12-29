@@ -143,3 +143,9 @@ interface is custom.
   (hybrid with native backbone), English-only frontend, backbone last.
   **Not proceeding to Phase 1 without explicit go-ahead** — expected cost
   1–2 weeks for full port vs today's working native engine.
+- 2026-12-29 (Phase 1a executed): decoder port **verified vs native**
+  (audio SNR 37.5 dB, corr 0.9999 on identical latents; torch↔ONNX parity
+  8.8e-07). Harness + exporter live in fork `onnx-port` @ `566d9f7`
+  (`onnx_port/`). Bugs found by bisection: overlap-add flatten order,
+  stage-upsample reshape order, SiLU-vs-GELU. Next: Phase 1b (English
+  frontend tokens) then Phase 2 (backbone) — only on explicit go-ahead.
