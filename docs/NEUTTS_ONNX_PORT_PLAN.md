@@ -149,3 +149,11 @@ interface is custom.
   (`onnx_port/`). Bugs found by bisection: overlap-add flatten order,
   stage-upsample reshape order, SiLU-vs-GELU. Next: Phase 1b (English
   frontend tokens) then Phase 2 (backbone) — only on explicit go-ahead.
+- 2026-12-29 (Phase 1b executed): SPM model extracted from GGUF →
+  **47/47 token-for-token parity** vs native UnigramTokenizer (incl.
+  non-ASCII via file-fed harness). Python English frontend ported
+  (pipeline + generated tables from upstream `.inc`): **100% (40/40)
+  dictation corpus, 92% (59/64) adversarial corpus** vs `neutts_normalise`
+  oracle. Known gaps: URL/electronic expansion, ISBN/long-code digit
+  grouping, readable-caps dict (MATH), euro-cent conjunction detail.
+  Fork `onnx-port` @ `d11bb00`. Phase 2 (backbone) not started.
