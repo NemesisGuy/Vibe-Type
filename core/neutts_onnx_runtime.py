@@ -266,10 +266,22 @@ class NeuTTSOnnxRuntime:
         _def_threads = str(min(4, os.cpu_count() or 2))
         so.intra_op_num_threads = int(os.environ.get("VIBETYPE_NEUTTS_THREADS", _def_threads))
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        # Windowed-attention experiment (onnx-windowed-attn branch):
+        # VIBETYPE_NEUTTS_WINDOW=256 selects backbone_step_*_w256 graphs and
+        # disables the (full-attention) dual graph. Default: full attention.
+        self._window = os.environ.get("VIBETYPE_NEUTTS_WINDOW") or None
         self._sess = {}
         for name in ("backbone_step", "flow_head", "event_head",
                      "minidec_batch", "voice_encoder"):
             path = self._find(name)
+            if name == "backbone_step" and self._window:
+                wpath = self._find_windowed(self._window)
+                if wpath is not None:
+                    path = wpath
+                else:
+                    logger.warning(
+                        "NeuTTS windowed step graph w%s not found; using full step.",
+                        self._window)
             if path is None:
                 raise FileNotFoundError(
                     f"NeuTTS ONNX graph '{name}' not found in {bundle_dir}. "
@@ -298,7 +310,8 @@ class NeuTTSOnnxRuntime:
         # single graph). Falls back cleanly; VIBETYPE_NEUTTS_DUAL=0 disables.
         self._dual = None
         dpath = self._find("backbone_dualstep")
-        if dpath is not None and os.environ.get("VIBETYPE_NEUTTS_DUAL", "1") != "0":
+        if (dpath is not None and not self._window
+                and os.environ.get("VIBETYPE_NEUTTS_DUAL", "1") != "0"):
             try:
                 dual = ort.InferenceSession(
                     dpath, sess_options=so, providers=["CPUExecutionProvider"])
@@ -323,11 +336,27 @@ class NeuTTSOnnxRuntime:
 
     def _find(self, name):
         import glob
+        import re
         # Prefer INT8-quantized variants (2-4x smaller/faster); fall back to fp32.
+        # Windowed variants (*_w<N>.onnx) are experiment-only: excluded here,
+        # selected explicitly via _find_windowed when VIBETYPE_NEUTTS_WINDOW set.
+        win_re = re.compile(r"_w\d+(_int8)?\.onnx$")
         hits = sorted(glob.glob(os.path.join(self.bundle_dir, f"{name}*_int8.onnx")))
+        hits = [h for h in hits if not win_re.search(os.path.basename(h))]
         if hits:
             return hits[0]
         hits = sorted(glob.glob(os.path.join(self.bundle_dir, f"{name}*.onnx")))
+        hits = [h for h in hits if not win_re.search(os.path.basename(h))]
+        return hits[0] if hits else None
+
+    def _find_windowed(self, window):
+        import glob
+        hits = sorted(glob.glob(os.path.join(
+            self.bundle_dir, f"backbone_step_cap*_w{window}_int8.onnx")))
+        if hits:
+            return hits[0]
+        hits = sorted(glob.glob(os.path.join(
+            self.bundle_dir, f"backbone_step_cap*_w{window}.onnx")))
         return hits[0] if hits else None
 
     def _load_hp(self, bundle_dir):
