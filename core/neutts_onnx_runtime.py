@@ -259,6 +259,10 @@ class NeuTTSOnnxRuntime:
 
         self._ort = ort
         self.bundle_dir = bundle_dir
+        # Legacy-CPU mode (legacy branch): prefer fp32 graphs over INT8.
+        # INT8's per-call DynamicQuantizeLinear overhead may not pay off on
+        # SSE-only hardware (no VNNI); fp32 graphs ship in the same bundle.
+        self._prefer_fp32 = bool(os.environ.get("VIBETYPE_NEUTTS_FP32"))
         self.cap = cap  # resolved from the step graph input shape below if None
         so = ort.SessionOptions()
         # Threads: measured best at 4 on this machine (batched GEMMs benefit);
@@ -281,7 +285,7 @@ class NeuTTSOnnxRuntime:
         self._prefill = None
         self._prefill_seq = 0
         ppath = self._find("backbone_prefill")
-        if ppath is not None:
+        if ppath is not None and not self._prefer_fp32:
             try:
                 self._prefill = ort.InferenceSession(
                     ppath, sess_options=so, providers=["CPUExecutionProvider"])
@@ -298,7 +302,8 @@ class NeuTTSOnnxRuntime:
         # single graph). Falls back cleanly; VIBETYPE_NEUTTS_DUAL=0 disables.
         self._dual = None
         dpath = self._find("backbone_dualstep")
-        if dpath is not None and os.environ.get("VIBETYPE_NEUTTS_DUAL", "1") != "0":
+        if (dpath is not None and not self._prefer_fp32
+                and os.environ.get("VIBETYPE_NEUTTS_DUAL", "1") != "0"):
             try:
                 dual = ort.InferenceSession(
                     dpath, sess_options=so, providers=["CPUExecutionProvider"])
@@ -324,11 +329,15 @@ class NeuTTSOnnxRuntime:
     def _find(self, name):
         import glob
         # Prefer INT8-quantized variants (2-4x smaller/faster); fall back to fp32.
-        hits = sorted(glob.glob(os.path.join(self.bundle_dir, f"{name}*_int8.onnx")))
-        if hits:
-            return hits[0]
-        hits = sorted(glob.glob(os.path.join(self.bundle_dir, f"{name}*.onnx")))
-        return hits[0] if hits else None
+        # VIBETYPE_NEUTTS_FP32 flips the preference (legacy SSE hardware).
+        all_hits = sorted(glob.glob(os.path.join(self.bundle_dir, f"{name}*.onnx")))
+        int8_hits = [h for h in all_hits if h.endswith("_int8.onnx")]
+        fp32_hits = [h for h in all_hits if not h.endswith("_int8.onnx")]
+        if self._prefer_fp32:
+            return fp32_hits[0] if fp32_hits else (int8_hits[0] if int8_hits else None)
+        if int8_hits:
+            return int8_hits[0]
+        return fp32_hits[0] if fp32_hits else None
 
     def _load_hp(self, bundle_dir):
         import json
