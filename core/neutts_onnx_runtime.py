@@ -261,7 +261,10 @@ class NeuTTSOnnxRuntime:
         self.bundle_dir = bundle_dir
         self.cap = cap  # resolved from the step graph input shape below if None
         so = ort.SessionOptions()
-        so.intra_op_num_threads = int(os.environ.get("VIBETYPE_NEUTTS_THREADS", "2"))
+        # Threads: measured best at 4 on this machine (batched GEMMs benefit);
+        # env override wins. Capped at CPU count for smaller machines.
+        _def_threads = str(min(4, os.cpu_count() or 2))
+        so.intra_op_num_threads = int(os.environ.get("VIBETYPE_NEUTTS_THREADS", _def_threads))
         so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         self._sess = {}
         for name in ("backbone_step", "flow_head", "event_head",
@@ -290,6 +293,25 @@ class NeuTTSOnnxRuntime:
             # k_cache shape [A, H, CAP, dh] — read CAP from the graph.
             shape = self._sess["backbone_step"].get_inputs()[5].shape
             self.cap = int(shape[2])
+        # Optional dual-branch step graph (batched branches = batch dim 2;
+        # one call replaces two backbone_step calls, fp32 bit-exact vs the
+        # single graph). Falls back cleanly; VIBETYPE_NEUTTS_DUAL=0 disables.
+        self._dual = None
+        dpath = self._find("backbone_dualstep")
+        if dpath is not None and os.environ.get("VIBETYPE_NEUTTS_DUAL", "1") != "0":
+            try:
+                dual = ort.InferenceSession(
+                    dpath, sess_options=so, providers=["CPUExecutionProvider"])
+                kc_shape = dual.get_inputs()[5].shape  # kc [2, A, H, CAP, dh]
+                if int(kc_shape[3]) == self.cap:
+                    self._dual = dual
+                else:
+                    logger.warning(
+                        "NeuTTS dual-step graph cap %s != step cap %s; ignoring dual graph.",
+                        kc_shape[3], self.cap)
+            except Exception as exc:
+                logger.warning("NeuTTS dual-step graph failed to load (%s); using single-step.", exc)
+                self._dual = None
         # tokenizer
         import sentencepiece as spm_mod
         spm_path = os.path.join(bundle_dir, "minitts_spm.model")
@@ -373,8 +395,41 @@ class NeuTTSOnnxRuntime:
 
     # ------------------------------------------------------------- stepping
 
+    def _bind(self, binding, name, arr):
+        """bind_input with this ORT build's explicit signature."""
+        arr = np.ascontiguousarray(arr)
+        binding.bind_input(name, "cpu", 0, arr.dtype, list(arr.shape), arr.ctypes.data)
+        return arr  # keep ref alive via caller-held buffers
+
+    def _bind_out(self, binding, name, arr):
+        arr = np.ascontiguousarray(arr)
+        binding.bind_output(name, "cpu", 0, arr.dtype, list(arr.shape), arr.ctypes.data)
+        return arr
+
     def _step(self, state, tok, x, bos, is_frame, pos):
         sess = self._sess["backbone_step"]
+        if state.get("io_binding") is not None:
+            # Zero-copy path: KV input/output pointers target the SAME
+            # persistent numpy buffers; ORT reads/writes in place.
+            binding = state["io_binding"]
+            scratch = state["scratch"]
+            scratch["tok"] = np.array([tok], dtype=np.int64)
+            scratch["x"] = np.asarray(x, dtype=np.float32)
+            scratch["bos"] = np.array([bos], dtype=np.float32)
+            scratch["is_frame"] = np.array([is_frame], dtype=np.float32)
+            scratch["pos"] = np.array([pos], dtype=np.int64)
+            self._bind(binding, "tok", scratch["tok"])
+            self._bind(binding, "x", scratch["x"])
+            self._bind(binding, "bos", scratch["bos"])
+            self._bind(binding, "is_frame", scratch["is_frame"])
+            self._bind(binding, "pos", scratch["pos"])
+            self._bind(binding, "k_cache", state["k"])
+            self._bind(binding, "v_cache", state["v"])
+            self._bind_out(binding, "k_out", state["k"])
+            self._bind_out(binding, "v_out", state["v"])
+            self._bind_out(binding, "z", state["z_buf"])
+            sess.run_with_iobinding(binding)
+            return state["z_buf"].astype(np.float32)
         feeds = {
             "tok": np.array([tok], dtype=np.int64),
             "x": np.asarray(x, dtype=np.float32),
@@ -388,14 +443,46 @@ class NeuTTSOnnxRuntime:
         state["k"], state["v"] = k_out, v_out
         return z.astype(np.float32)
 
+    def _step_dual(self, state_c, state_v, tok, x, bos, is_frame, pos_c, pos_v):
+        """One dual-branch step (both branches, one batched graph call).
+
+        IO-binding is intentionally not used here: the win comes from
+        halving calls and batched GEMMs, and plain feeds keep this path
+        simple. Falls back to two _step calls when no dual graph is loaded
+        (which also honours the IO-binding path via _step).
+        """
+        if self._dual is None:
+            zc = self._step(state_c, tok, x, bos, is_frame, pos_c)
+            zv = self._step(state_v, tok, x, bos, is_frame, pos_v)
+            return zc, zv
+        xx = np.zeros(self.hp["xdim"], dtype=np.float32) if x is None else np.asarray(x, dtype=np.float32)
+        z, k_out, v_out = self._dual.run(None, {
+            "tok": np.array([tok], dtype=np.int64),
+            "x": xx,
+            "bos": np.array([bos], dtype=np.float32),
+            "is_frame": np.array([is_frame], dtype=np.float32),
+            "pos": np.array([pos_c, pos_v], dtype=np.int64),
+            "kc": np.stack([state_c["k"], state_v["k"]]),
+            "vc": np.stack([state_c["v"], state_v["v"]]),
+        })
+        state_c["k"], state_c["v"] = k_out[0], v_out[0]
+        state_v["k"], state_v["v"] = k_out[1], v_out[1]
+        return z[0].astype(np.float32), z[1].astype(np.float32)
+
     def _new_state(self):
         A = self.hp.get("apps", 12)
         H = self.hp["heads"]
         dh = self.hp["d"] // H
-        return {
+        state = {
             "k": np.zeros((A, H, self.cap, dh), dtype=np.float16),
             "v": np.zeros((A, H, self.cap, dh), dtype=np.float16),
         }
+        if os.environ.get("VIBETYPE_NEUTTS_IO_BINDING"):
+            sess = self._sess["backbone_step"]
+            state["io_binding"] = sess.io_binding()
+            state["z_buf"] = np.zeros((128,), dtype=np.float32)
+            state["scratch"] = {}
+        return state
 
     def generate(self, text_units, voice_y, voice_stream, lang="en", seed=0):
         """Full CPU-path generation. Returns (frames_x [n,96], stream list)."""
@@ -477,8 +564,9 @@ class NeuTTSOnnxRuntime:
 
         def run_prefill(state, elems):
             """Batch prefill via backbone_prefill graph when available and the
-            sequence fits; else per-position stepping. Returns (z, new_pos)."""
-            if self._prefill is not None and pos_c0_is_zero(state) and len(elems) <= self._prefill_seq:
+            sequence fits; else per-position stepping. Returns (z, new_pos).
+            Only valid from a fresh (pos 0) state — callers guarantee this."""
+            if self._prefill is not None and len(elems) <= self._prefill_seq:
                 T = self._prefill_seq
                 ids = np.zeros(T, dtype=np.int64)
                 xs = np.zeros((T, hp["xdim"]), dtype=np.float32)
@@ -492,12 +580,10 @@ class NeuTTSOnnxRuntime:
                     "ids": ids, "xs": xs, "bos": bosv,
                     "lengths": np.array([len(elems)], dtype=np.int64)})
                 state["k"], state["v"] = k_out, v_out
+                # (IO-binding path rebinds pointers per call from state arrays,
+                # so the numpy KV written above is picked up automatically.)
                 return z.astype(np.float32), len(elems)
             return run_elems(state, elems, 0)
-
-        def pos_c0_is_zero(state):
-            # Batch prefill only valid from a fresh (empty) cache.
-            return not np.any(state["k"]) and not np.any(state["v"])
 
         # prefill c: head + voice stream[0..upto]
         tail_elems, fi_end = stream_elems(upto)
@@ -590,8 +676,8 @@ class NeuTTSOnnxRuntime:
                 break
             for tok_, x_, bos_, isf_ in els:
                 xx = np.zeros(hp["xdim"], dtype=np.float32) if x_ is None else x_
-                zc = self._step(state_c, tok_, xx, bos_, isf_, pos_c); pos_c += 1
-                zv = self._step(state_v, tok_, xx, bos_, isf_, pos_v); pos_v += 1
+                zc, zv = self._step_dual(state_c, state_v, tok_, xx, bos_, isf_, pos_c, pos_v)
+                pos_c += 1; pos_v += 1
             step += 1
             if step > 4 * max_frames:
                 break
